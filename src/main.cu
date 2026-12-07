@@ -7,6 +7,9 @@
 
 #ifndef CPU_ONLY
 #include "gpu_naive.h"
+#include "gpu_separable.h"
+#include "gpu_stage3.h"
+#include "gpu_streams.h"
 #include "gpu_tiled.h"
 #endif
 
@@ -36,14 +39,18 @@ namespace {
 void print_usage(const char* prog) {
     std::cout
         << "Usage: " << prog
-        << " --in <input.pgm> [--ksize 3|5|7] [--mode cpu|naive|tiled|tiled_global|bench|profile] "
-           "[--block 8|16|32] [--out-prefix <prefix>] [--runs <N>] "
-           "[--verify] [--debug]\n"
+        << " --in <input.pgm> [--ksize 3|5|7] "
+           "[--mode cpu|naive|tiled|tiled_global|stage3|separable|streams|bench|bench_ext|profile] "
+           "[--block 8|16|32] [--thresh 0..255] [--batch N] [--streams N] "
+           "[--out-prefix <prefix>] [--runs <N>] [--verify] [--debug]\n"
         << "Options:\n"
         << "  --in <path>          Input 8-bit binary PGM (P5) file (required unless bench/profile)\n"
         << "  --ksize <3|5|7>      Gaussian kernel size (default: 5)\n"
-        << "  --mode <mode>        cpu | naive | tiled | tiled_global | bench | profile (default: cpu)\n"
+        << "  --mode <mode>        cpu | naive | tiled | tiled_global | stage3 | separable | streams | bench | bench_ext | profile\n"
         << "  --block <8|16|32>    CUDA thread block dimension (BxB, default: 16)\n"
+        << "  --thresh <0..255>    Binary threshold for --mode stage3 (default: 100)\n"
+        << "  --batch <N>          Batch image count for --mode streams (default: 16)\n"
+        << "  --streams <N>        CUDA stream count for --mode streams (default: 3)\n"
         << "  --out-prefix <path>  Output prefix for *_blur.pgm and *_edges.pgm "
            "(default: images/out/out)\n"
         << "  --runs <N>           Number of timed runs after 1 warm-up (default: 10)\n"
@@ -496,6 +503,165 @@ int run_profile_occupancy() {
     return 0;
 }
 
+int run_ext_benchmark_suite(int runs, unsigned char thresh, int batch_size, int num_streams) {
+    std::filesystem::create_directories("results/plots");
+    const std::string csv_path = "results/ext_benchmarks.csv";
+    std::ofstream out(csv_path);
+    if (!out) {
+        throw std::runtime_error("Failed to open " + csv_path + " for writing.");
+    }
+
+    out << "experiment,image_size,ksize,block,version,blur_ms,sobel_ms,extra_ms,"
+           "kernel_ms,e2e_ms,h2d_ms,d2h_ms,max_diff\n";
+
+    std::map<int, ImagePGM> img_cache;
+    auto get_img = [&](int sz) -> const ImagePGM& {
+        auto it = img_cache.find(sz);
+        if (it != img_cache.end()) return it->second;
+        const std::string path = "images/in/natural_" + std::to_string(sz) + ".pgm";
+        if (!std::filesystem::exists(path)) {
+            throw std::runtime_error("Missing " + path + " (run python3 tools/gen_images.py).");
+        }
+        auto ins = img_cache.emplace(sz, read_pgm(path));
+        return ins.first->second;
+    };
+
+    bool all_ok = true;
+
+    auto write_row = [&](const std::string& exp, int sz, int k, int b, const std::string& ver,
+                         double blur_ms, double sobel_ms, double extra_ms,
+                         double kern_ms, double e2e_ms, double h2d_ms, double d2h_ms, int md) {
+        out << exp << "," << sz << "," << k << "," << b << "," << ver << ","
+            << std::fixed << std::setprecision(4)
+            << blur_ms << "," << sobel_ms << "," << extra_ms << ","
+            << kern_ms << "," << e2e_ms << "," << h2d_ms << "," << d2h_ms << ","
+            << md << "\n";
+    };
+
+    // Ext 1a: Separable vs 2D Tiled vs Naive across image sizes (ksize=5, block=16)
+    std::cout << "\n=== Ext 1a: Separable vs 2D Tiled vs Naive (Size Scaling, k=5) ===\n";
+    for (int sz : {512, 1024, 2048, 4096}) {
+        const ImagePGM& img = get_img(sz);
+        const std::size_t n = static_cast<std::size_t>(sz) * static_cast<std::size_t>(sz);
+        std::vector<unsigned char> cb(n), ce(n), gb(n), ge(n);
+        gaussian_blur_cpu(img.data.data(), cb.data(), sz, sz, 5);
+        sobel_cpu(cb.data(), ce.data(), sz, sz);
+
+        for (const std::string& ver : {"naive", "tiled", "separable"}) {
+            GpuPipelineTiming t{};
+            if (ver == "naive") {
+                t = run_pipeline_naive_gpu(img.data.data(), gb.data(), ge.data(), sz, sz, 5, 16, runs);
+            } else if (ver == "tiled") {
+                t = run_pipeline_tiled_gpu(img.data.data(), gb.data(), ge.data(), sz, sz, 5, 16, runs);
+            } else {
+                t = run_pipeline_separable_gpu(img.data.data(), gb.data(), ge.data(), sz, sz, 5, 16, runs);
+            }
+            const VerifyResult vb = compare_images(cb.data(), gb.data(), n);
+            const VerifyResult ve = compare_images(ce.data(), ge.data(), n);
+            const int md = std::max(vb.max_abs_diff, ve.max_abs_diff);
+            if (!vb.passed() || !ve.passed()) all_ok = false;
+            write_row("ext1_sep_size", sz, 5, 16, ver,
+                      t.blur_kernel_ms, t.sobel_kernel_ms, 0.0,
+                      t.total_kernel_ms, t.end_to_end_ms, t.h2d_ms, t.d2h_ms, md);
+            std::cout << "  size=" << sz << " " << ver << ": blur=" << std::fixed
+                      << std::setprecision(3) << t.blur_kernel_ms << " ms, total_kern="
+                      << t.total_kernel_ms << " ms, max_diff=" << md << "\n";
+        }
+    }
+
+    // Ext 1b: Separable vs 2D Tiled vs Naive across filter sizes (2048x2048, block=16)
+    std::cout << "\n=== Ext 1b: Separable vs 2D Tiled vs Naive (Filter Size, 2048x2048) ===\n";
+    {
+        const int sz = 2048;
+        const ImagePGM& img = get_img(sz);
+        const std::size_t n = static_cast<std::size_t>(sz) * static_cast<std::size_t>(sz);
+        std::vector<unsigned char> cb(n), ce(n), gb(n), ge(n);
+        for (int k : {3, 5, 7}) {
+            gaussian_blur_cpu(img.data.data(), cb.data(), sz, sz, k);
+            sobel_cpu(cb.data(), ce.data(), sz, sz);
+            for (const std::string& ver : {"naive", "tiled", "separable"}) {
+                GpuPipelineTiming t{};
+                if (ver == "naive") {
+                    t = run_pipeline_naive_gpu(img.data.data(), gb.data(), ge.data(), sz, sz, k, 16, runs);
+                } else if (ver == "tiled") {
+                    t = run_pipeline_tiled_gpu(img.data.data(), gb.data(), ge.data(), sz, sz, k, 16, runs);
+                } else {
+                    t = run_pipeline_separable_gpu(img.data.data(), gb.data(), ge.data(), sz, sz, k, 16, runs);
+                }
+                const VerifyResult vb = compare_images(cb.data(), gb.data(), n);
+                const VerifyResult ve = compare_images(ce.data(), ge.data(), n);
+                const int md = std::max(vb.max_abs_diff, ve.max_abs_diff);
+                if (!vb.passed() || !ve.passed()) all_ok = false;
+                write_row("ext1_sep_ksize", sz, k, 16, ver,
+                          t.blur_kernel_ms, t.sobel_kernel_ms, 0.0,
+                          t.total_kernel_ms, t.end_to_end_ms, t.h2d_ms, t.d2h_ms, md);
+                std::cout << "  ksize=" << k << " " << ver << ": blur=" << std::fixed
+                          << std::setprecision(3) << t.blur_kernel_ms << " ms, total_kern="
+                          << t.total_kernel_ms << " ms, max_diff=" << md << "\n";
+            }
+        }
+    }
+
+    // Ext 2: Stage 3 (blur + sobel + binary threshold) at 2048x2048 and 4096x4096
+    std::cout << "\n=== Ext 2: Stage 3 Binary Threshold Overhead (k=5, thresh=" << static_cast<int>(thresh) << ") ===\n";
+    for (int sz : {2048, 4096}) {
+        const ImagePGM& img = get_img(sz);
+        const std::size_t n = static_cast<std::size_t>(sz) * static_cast<std::size_t>(sz);
+        std::vector<unsigned char> cb(n), ce(n), ct(n), gb(n), ge(n), gt(n);
+        gaussian_blur_cpu(img.data.data(), cb.data(), sz, sz, 5);
+        sobel_cpu(cb.data(), ce.data(), sz, sz);
+        threshold_cpu(ce.data(), ct.data(), sz, sz, thresh);
+
+        const Stage3Timing t = run_pipeline_stage3_gpu(
+            img.data.data(), gb.data(), ge.data(), gt.data(), sz, sz, 5, 16, thresh, runs);
+        const VerifyResult vb = compare_images(cb.data(), gb.data(), n);
+        const VerifyResult ve = compare_images(ce.data(), ge.data(), n);
+        const VerifyResult vt = compare_images(ct.data(), gt.data(), n);
+        const int md = std::max({vb.max_abs_diff, ve.max_abs_diff, vt.max_abs_diff});
+        if (!vb.passed() || !ve.passed() || !vt.passed()) all_ok = false;
+        write_row("ext2_stage3", sz, 5, 16, "stage3",
+                  t.blur_kernel_ms, t.sobel_kernel_ms, t.thresh_kernel_ms,
+                  t.total_kernel_ms, t.end_to_end_ms, t.h2d_ms, t.d2h_ms, md);
+        std::cout << "  size=" << sz << " stage3: blur=" << std::fixed << std::setprecision(3)
+                  << t.blur_kernel_ms << " ms, sobel=" << t.sobel_kernel_ms
+                  << " ms, thresh=" << t.thresh_kernel_ms << " ms, max_diff=" << md << "\n";
+    }
+
+    // Ext 3: Pinned memory + Multi-stream batching (16 images at 1024x1024 and 2048x2048)
+    std::cout << "\n=== Ext 3: Pinned Memory + " << num_streams << "-Stream Batching (batch=" << batch_size << ") ===\n";
+    for (int sz : {1024, 2048}) {
+        const ImagePGM& img = get_img(sz);
+        const std::size_t n = static_cast<std::size_t>(sz) * static_cast<std::size_t>(sz);
+        std::vector<unsigned char> cb(n), ce(n), gb(n), ge(n);
+        gaussian_blur_cpu(img.data.data(), cb.data(), sz, sz, 5);
+        sobel_cpu(cb.data(), ce.data(), sz, sz);
+
+        const StreamBatchTiming st = run_pipeline_streams_gpu(
+            img.data.data(), gb.data(), ge.data(), sz, sz, 5, 16, batch_size, num_streams, runs);
+        const VerifyResult vb = compare_images(cb.data(), gb.data(), n);
+        const VerifyResult ve = compare_images(ce.data(), ge.data(), n);
+        const int md = std::max(vb.max_abs_diff, ve.max_abs_diff);
+        if (!vb.passed() || !ve.passed()) all_ok = false;
+
+        write_row("ext3_streams", sz, 5, 16, "pageable_1stream",
+                  0.0, 0.0, static_cast<double>(batch_size), 0.0, st.pageable_seq_ms, 0.0, 0.0, md);
+        write_row("ext3_streams", sz, 5, 16, "pinned_1stream",
+                  0.0, 0.0, static_cast<double>(batch_size), 0.0, st.pinned_seq_ms, 0.0, 0.0, md);
+        write_row("ext3_streams", sz, 5, 16, "pinned_3streams",
+                  0.0, 0.0, static_cast<double>(batch_size), 0.0, st.pinned_multi_ms, 0.0, 0.0, md);
+
+        std::cout << "  size=" << sz << " (batch=" << batch_size << "): pageable=" << std::fixed
+                  << std::setprecision(2) << st.pageable_seq_ms << " ms, pinned_1s="
+                  << st.pinned_seq_ms << " ms (x" << st.speedup_pinned_vs_pageable
+                  << "), pinned_" << num_streams << "s=" << st.pinned_multi_ms
+                  << " ms (x" << st.speedup_streams_vs_pageable << " vs pageable, max_diff=" << md << ")\n";
+    }
+
+    std::cout << "\nWrote Step 06 extension benchmarks to " << csv_path
+              << " | Verification: " << (all_ok ? "ALL PASS" : "FAIL") << "\n";
+    return all_ok ? 0 : 1;
+}
+
 #endif // CPU_ONLY
 
 } // namespace
@@ -507,6 +673,9 @@ int main(int argc, char** argv) {
     int ksize = 5;
     int block_size = 16;
     int runs = 10;
+    int thresh_val = 100;
+    int batch_size = 16;
+    int num_streams = 3;
     bool verify = false;
     bool debug = false;
 
@@ -523,6 +692,12 @@ int main(int argc, char** argv) {
             mode = argv[++i];
         } else if (arg == "--block" && i + 1 < argc) {
             block_size = std::atoi(argv[++i]);
+        } else if (arg == "--thresh" && i + 1 < argc) {
+            thresh_val = std::atoi(argv[++i]);
+        } else if (arg == "--batch" && i + 1 < argc) {
+            batch_size = std::atoi(argv[++i]);
+        } else if (arg == "--streams" && i + 1 < argc) {
+            num_streams = std::atoi(argv[++i]);
         } else if (arg == "--out-prefix" && i + 1 < argc) {
             out_prefix = argv[++i];
         } else if (arg == "--runs" && i + 1 < argc) {
@@ -548,17 +723,31 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    if (thresh_val < 0 || thresh_val > 255) {
+        std::cerr << "Error: --thresh must be in 0..255 (got " << thresh_val << ").\n";
+        return 1;
+    }
+
+    if (batch_size < 1 || num_streams < 1) {
+        std::cerr << "Error: --batch and --streams must be >= 1.\n";
+        return 1;
+    }
+
     if (runs < 1) {
         std::cerr << "Error: --runs must be >= 1 (got " << runs << ").\n";
         return 1;
     }
 
     if (mode != "cpu" && mode != "naive" && mode != "tiled" &&
-        mode != "tiled_global" && mode != "bench" && mode != "profile") {
+        mode != "tiled_global" && mode != "stage3" && mode != "separable" &&
+        mode != "streams" && mode != "bench" && mode != "bench_ext" &&
+        mode != "profile") {
         std::cerr << "Error: mode '" << mode
-                  << "' is not supported (use cpu, naive, tiled, tiled_global, bench, or profile).\n";
+                  << "' is not supported.\n";
         return 1;
     }
+
+    const unsigned char thresh = static_cast<unsigned char>(thresh_val);
 
     if (mode == "bench") {
 #ifdef CPU_ONLY
@@ -569,6 +758,20 @@ int main(int argc, char** argv) {
             return run_benchmark_suite(runs);
         } catch (const std::exception& ex) {
             std::cerr << "Benchmark error: " << ex.what() << "\n";
+            return 1;
+        }
+#endif
+    }
+
+    if (mode == "bench_ext") {
+#ifdef CPU_ONLY
+        std::cerr << "Error: --mode bench_ext requires a CUDA build (`make`).\n";
+        return 1;
+#else
+        try {
+            return run_ext_benchmark_suite(runs, thresh, batch_size, num_streams);
+        } catch (const std::exception& ex) {
+            std::cerr << "Extension benchmark error: " << ex.what() << "\n";
             return 1;
         }
 #endif
@@ -606,11 +809,14 @@ int main(int argc, char** argv) {
             static_cast<std::size_t>(img.width) * static_cast<std::size_t>(img.height);
         std::vector<unsigned char> blurred(n, 0);
         std::vector<unsigned char> edges(n, 0);
+        std::vector<unsigned char> threshed;
 
         if (mode == "cpu") {
             const CpuBenchResult cpu = run_cpu_timed(img, ksize, runs);
             blurred = cpu.blurred;
             edges = cpu.edges;
+            threshed.resize(n, 0);
+            threshold_cpu(edges.data(), threshed.data(), img.width, img.height, thresh);
 
             std::cout << "Input:  " << in_path << " (" << img.width << "x" << img.height << ")\n"
                       << "Mode:   " << mode << " | ksize=" << ksize << " | runs=" << runs
@@ -625,37 +831,87 @@ int main(int argc, char** argv) {
             }
         } else {
 #ifdef CPU_ONLY
+            (void)thresh;
+            (void)batch_size;
+            (void)num_streams;
             std::cerr << "Error: binary was compiled with CPU_ONLY; rebuild with nvcc "
                          "(`make`) to run --mode " << mode << ".\n";
             return 1;
 #else
-            GpuPipelineTiming timing{};
-            if (mode == "naive") {
-                timing = run_pipeline_naive_gpu(
-                    img.data.data(), blurred.data(), edges.data(),
-                    img.width, img.height, ksize, block_size, runs);
-            } else if (mode == "tiled") {
-                timing = run_pipeline_tiled_gpu(
-                    img.data.data(), blurred.data(), edges.data(),
-                    img.width, img.height, ksize, block_size, runs);
-            } else {
-                timing = run_pipeline_tiled_global_gpu(
-                    img.data.data(), blurred.data(), edges.data(),
-                    img.width, img.height, ksize, block_size, runs);
-            }
+            if (mode == "stage3") {
+                threshed.assign(n, 0);
+                const Stage3Timing timing = run_pipeline_stage3_gpu(
+                    img.data.data(), blurred.data(), edges.data(), threshed.data(),
+                    img.width, img.height, ksize, block_size, thresh, runs);
 
-            std::cout << "Input:  " << in_path << " (" << img.width << "x" << img.height << ")\n"
-                      << "Mode:   " << mode << " | ksize=" << ksize
-                      << " | block=" << block_size << "x" << block_size
-                      << " | runs=" << runs << " (+1 warmup)\n"
-                      << std::fixed << std::setprecision(3)
-                      << "Timing (GPU kernel): blur=" << timing.blur_kernel_ms
-                      << " ms, sobel=" << timing.sobel_kernel_ms
-                      << " ms, total=" << timing.total_kernel_ms
-                      << " ms (std=" << timing.total_kernel_std_ms << " ms)\n"
-                      << "Timing (GPU e2e):    " << timing.end_to_end_ms
-                      << " ms (std=" << timing.end_to_end_std_ms
-                      << " ms; h2d=" << timing.h2d_ms << " ms, d2h=" << timing.d2h_ms << " ms)\n";
+                std::cout << "Input:  " << in_path << " (" << img.width << "x" << img.height << ")\n"
+                          << "Mode:   stage3 | ksize=" << ksize
+                          << " | block=" << block_size << "x" << block_size
+                          << " | thresh=" << static_cast<int>(thresh)
+                          << " | runs=" << runs << " (+1 warmup)\n"
+                          << std::fixed << std::setprecision(3)
+                          << "Timing (GPU kernel): blur=" << timing.blur_kernel_ms
+                          << " ms, sobel=" << timing.sobel_kernel_ms
+                          << " ms, thresh=" << timing.thresh_kernel_ms
+                          << " ms, total=" << timing.total_kernel_ms
+                          << " ms (std=" << timing.total_kernel_std_ms << " ms)\n"
+                          << "Timing (GPU e2e):    " << timing.end_to_end_ms
+                          << " ms (h2d=" << timing.h2d_ms << " ms, d2h=" << timing.d2h_ms << " ms)\n";
+            } else if (mode == "streams") {
+                const StreamBatchTiming st = run_pipeline_streams_gpu(
+                    img.data.data(), blurred.data(), edges.data(),
+                    img.width, img.height, ksize, block_size, batch_size, num_streams, runs);
+
+                std::cout << "Input:  " << in_path << " (" << img.width << "x" << img.height << ")\n"
+                          << "Mode:   streams | ksize=" << ksize
+                          << " | block=" << block_size << "x" << block_size
+                          << " | batch=" << st.batch_size
+                          << " | streams=" << st.num_streams
+                          << " | runs=" << runs << " (+1 warmup)\n"
+                          << std::fixed << std::setprecision(3)
+                          << "Batch Pageable (1 stream):    " << st.pageable_seq_ms
+                          << " ms (" << (st.pageable_seq_ms / st.batch_size) << " ms/img)\n"
+                          << "Batch Pinned   (1 stream):    " << st.pinned_seq_ms
+                          << " ms (" << (st.pinned_seq_ms / st.batch_size) << " ms/img, "
+                          << std::setprecision(2) << st.speedup_pinned_vs_pageable << "x vs pageable)\n"
+                          << std::setprecision(3)
+                          << "Batch Pinned   (" << st.num_streams << " streams):   " << st.pinned_multi_ms
+                          << " ms (" << (st.pinned_multi_ms / st.batch_size) << " ms/img, "
+                          << std::setprecision(2) << st.speedup_streams_vs_pageable << "x vs pageable, "
+                          << st.speedup_streams_vs_pinned << "x vs pinned-1s)\n";
+            } else {
+                GpuPipelineTiming timing{};
+                if (mode == "naive") {
+                    timing = run_pipeline_naive_gpu(
+                        img.data.data(), blurred.data(), edges.data(),
+                        img.width, img.height, ksize, block_size, runs);
+                } else if (mode == "tiled") {
+                    timing = run_pipeline_tiled_gpu(
+                        img.data.data(), blurred.data(), edges.data(),
+                        img.width, img.height, ksize, block_size, runs);
+                } else if (mode == "tiled_global") {
+                    timing = run_pipeline_tiled_global_gpu(
+                        img.data.data(), blurred.data(), edges.data(),
+                        img.width, img.height, ksize, block_size, runs);
+                } else {
+                    timing = run_pipeline_separable_gpu(
+                        img.data.data(), blurred.data(), edges.data(),
+                        img.width, img.height, ksize, block_size, runs);
+                }
+
+                std::cout << "Input:  " << in_path << " (" << img.width << "x" << img.height << ")\n"
+                          << "Mode:   " << mode << " | ksize=" << ksize
+                          << " | block=" << block_size << "x" << block_size
+                          << " | runs=" << runs << " (+1 warmup)\n"
+                          << std::fixed << std::setprecision(3)
+                          << "Timing (GPU kernel): blur=" << timing.blur_kernel_ms
+                          << " ms, sobel=" << timing.sobel_kernel_ms
+                          << " ms, total=" << timing.total_kernel_ms
+                          << " ms (std=" << timing.total_kernel_std_ms << " ms)\n"
+                          << "Timing (GPU e2e):    " << timing.end_to_end_ms
+                          << " ms (std=" << timing.end_to_end_std_ms
+                          << " ms; h2d=" << timing.h2d_ms << " ms, d2h=" << timing.d2h_ms << " ms)\n";
+            }
 
             if (verify) {
                 NVTX_RANGE("Verify_CPU_Ref");
@@ -672,18 +928,36 @@ int main(int argc, char** argv) {
                 if (!blur_res.passed() || !edges_res.passed()) {
                     exit_code = 1;
                 }
+
+                if (mode == "stage3") {
+                    std::vector<unsigned char> cpu_thresh(n, 0);
+                    threshold_cpu(cpu_edges.data(), cpu_thresh.data(), img.width, img.height, thresh);
+                    const VerifyResult thresh_res = compare_images(cpu_thresh.data(), threshed.data(), n);
+                    print_verify_result("thresh", thresh_res);
+                    if (!thresh_res.passed()) {
+                        exit_code = 1;
+                    }
+                }
             }
 #endif
         }
 
         const std::string blur_path = out_prefix + "_blur.pgm";
         const std::string edges_path = out_prefix + "_edges.pgm";
+        const std::string thresh_path = out_prefix + "_thresh.pgm";
         {
             NVTX_RANGE("IO_WritePGM");
             write_pgm(blur_path, img.width, img.height, blurred);
             write_pgm(edges_path, img.width, img.height, edges);
+            if (mode == "stage3" && !threshed.empty()) {
+                write_pgm(thresh_path, img.width, img.height, threshed);
+            }
         }
-        std::cout << "Output: " << blur_path << ", " << edges_path << "\n";
+        std::cout << "Output: " << blur_path << ", " << edges_path;
+        if (mode == "stage3" && !threshed.empty()) {
+            std::cout << ", " << thresh_path;
+        }
+        std::cout << "\n";
 
         if (debug) {
             print_gaussian_kernel(ksize);

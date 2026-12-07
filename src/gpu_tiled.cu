@@ -240,7 +240,8 @@ void launch_blur_tiled(const unsigned char* d_in,
                        unsigned char* d_out,
                        int w,
                        int h,
-                       int ksize) {
+                       int ksize,
+                       cudaStream_t stream = 0) {
     const int radius = ksize / 2;
     const dim3 block(BX, BY);
     const dim3 grid(static_cast<unsigned int>((w + BX - 1) / BX),
@@ -250,7 +251,7 @@ void launch_blur_tiled(const unsigned char* d_in,
         static_cast<std::size_t>(BY + 2 * radius) *
         sizeof(unsigned char);
 
-    blur_tiled<BX, BY><<<grid, block, smem_bytes>>>(d_in, d_out, w, h, ksize);
+    blur_tiled<BX, BY><<<grid, block, smem_bytes, stream>>>(d_in, d_out, w, h, ksize);
     CUDA_CHECK_LAST();
 }
 
@@ -278,7 +279,8 @@ template <int BX, int BY>
 void launch_sobel_tiled(const unsigned char* d_in,
                         unsigned char* d_out,
                         int w,
-                        int h) {
+                        int h,
+                        cudaStream_t stream = 0) {
     const dim3 block(BX, BY);
     const dim3 grid(static_cast<unsigned int>((w + BX - 1) / BX),
                     static_cast<unsigned int>((h + BY - 1) / BY));
@@ -287,7 +289,7 @@ void launch_sobel_tiled(const unsigned char* d_in,
         static_cast<std::size_t>(BY + 2) *
         sizeof(unsigned char);
 
-    sobel_tiled<BX, BY><<<grid, block, smem_bytes>>>(d_in, d_out, w, h);
+    sobel_tiled<BX, BY><<<grid, block, smem_bytes, stream>>>(d_in, d_out, w, h);
     CUDA_CHECK_LAST();
 }
 
@@ -296,11 +298,12 @@ void dispatch_blur_tiled(const unsigned char* d_in,
                          int w,
                          int h,
                          int ksize,
-                         int block_size) {
+                         int block_size,
+                         cudaStream_t stream = 0) {
     switch (block_size) {
-        case 8:  launch_blur_tiled<8, 8>(d_in, d_out, w, h, ksize); break;
-        case 16: launch_blur_tiled<16, 16>(d_in, d_out, w, h, ksize); break;
-        case 32: launch_blur_tiled<32, 32>(d_in, d_out, w, h, ksize); break;
+        case 8:  launch_blur_tiled<8, 8>(d_in, d_out, w, h, ksize, stream); break;
+        case 16: launch_blur_tiled<16, 16>(d_in, d_out, w, h, ksize, stream); break;
+        case 32: launch_blur_tiled<32, 32>(d_in, d_out, w, h, ksize, stream); break;
         default:
             throw std::invalid_argument(
                 "Unsupported tiled block size (expected 8, 16, or 32): " +
@@ -330,11 +333,12 @@ void dispatch_sobel_tiled(const unsigned char* d_in,
                           unsigned char* d_out,
                           int w,
                           int h,
-                          int block_size) {
+                          int block_size,
+                          cudaStream_t stream = 0) {
     switch (block_size) {
-        case 8:  launch_sobel_tiled<8, 8>(d_in, d_out, w, h); break;
-        case 16: launch_sobel_tiled<16, 16>(d_in, d_out, w, h); break;
-        case 32: launch_sobel_tiled<32, 32>(d_in, d_out, w, h); break;
+        case 8:  launch_sobel_tiled<8, 8>(d_in, d_out, w, h, stream); break;
+        case 16: launch_sobel_tiled<16, 16>(d_in, d_out, w, h, stream); break;
+        case 32: launch_sobel_tiled<32, 32>(d_in, d_out, w, h, stream); break;
         default:
             throw std::invalid_argument(
                 "Unsupported tiled block size (expected 8, 16, or 32): " +
@@ -570,4 +574,28 @@ void print_occupancy_report_tiled(std::ostream& os) {
     report_tiled_occ_for_block<8, 8>(os, prop);
     report_tiled_occ_for_block<16, 16>(os, prop);
     report_tiled_occ_for_block<32, 32>(os, prop);
+}
+
+void upload_gaussian_const_2d(int ksize) {
+    const std::vector<float> h_kernel = build_gaussian_kernel(ksize);
+    CUDA_CHECK(cudaMemcpyToSymbol(c_kernel, h_kernel.data(), h_kernel.size() * sizeof(float)));
+}
+
+void launch_blur_tiled_stream(const unsigned char* d_in,
+                              unsigned char* d_out,
+                              int w,
+                              int h,
+                              int ksize,
+                              int block_size,
+                              cudaStream_t stream) {
+    dispatch_blur_tiled(d_in, d_out, w, h, ksize, block_size, stream);
+}
+
+void launch_sobel_tiled_stream(const unsigned char* d_in,
+                               unsigned char* d_out,
+                               int w,
+                               int h,
+                               int block_size,
+                               cudaStream_t stream) {
+    dispatch_sobel_tiled(d_in, d_out, w, h, block_size, stream);
 }

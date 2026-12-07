@@ -32,4 +32,22 @@ GpuPipelineTiming run_pipeline_tiled_global_gpu(const unsigned char* h_in,
 // for blur_tiled and sobel_tiled across block sizes 8, 16, 32 and ksize 3, 5, 7.
 void print_occupancy_report_tiled(std::ostream& os);
 
+#if defined(__CUDACC__) || defined(USE_CUDA)
+// Stream-aware helpers reused by Stage 3, Separable, and Multi-Stream extensions.
+void upload_gaussian_const_2d(int ksize);
+void launch_blur_tiled_stream(const unsigned char* d_in,
+                              unsigned char* d_out,
+                              int w,
+                              int h,
+                              int ksize,
+                              int block_size,
+                              cudaStream_t stream = 0);
+void launch_sobel_tiled_stream(const unsigned char* d_in,
+                               unsigned char* d_out,
+                               int w,
+                               int h,
+                               int block_size,
+                               cudaStream_t stream = 0);
+#endif
+
 #endif // GPU_TILED_H

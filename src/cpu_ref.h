@@ -9,6 +9,9 @@ float gaussian_sigma_for_size(int ksize);
 // Builds a normalized 2D Gaussian kernel (ksize x ksize, row-major) summing to 1.0f.
 std::vector<float> build_gaussian_kernel(int ksize);
 
+// Builds a normalized 1D Gaussian kernel (length ksize) summing to 1.0f for separable blur.
+std::vector<float> build_gaussian_kernel_1d(int ksize);
+
 // CPU reference 2D Gaussian blur (ksize in {3, 5, 7}, clamp-to-edge, float accumulation).
 void gaussian_blur_cpu(const unsigned char* in,
                        unsigned char* out,
@@ -21,5 +24,12 @@ void sobel_cpu(const unsigned char* in,
                unsigned char* out,
                int w,
                int h);
+
+// CPU reference Stage 3 binary threshold: out[i] = (in[i] >= thresh) ? 255 : 0.
+void threshold_cpu(const unsigned char* in,
+                   unsigned char* out,
+                   int w,
+                   int h,
+                   unsigned char thresh);
 
 #endif // CPU_REF_H

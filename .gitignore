@@ -6,3 +6,4 @@ tools/__pycache__/
 images/in/*.pgm
 images/out/
 *.nsys-rep
+*.sqlite

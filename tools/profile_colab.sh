@@ -10,12 +10,7 @@ RUNS="${RUNS:-10}"
 mkdir -p profiling/screenshots images/out
 
 echo "=== [1/5] Building with --ptxas-options=-v (register & shared/const mem stats) ==="
-nvcc -O2 -std=c++17 -arch="${ARCH}" --fmad=false \
-    -DCUDA_ARCH_NAME="${ARCH}" \
-    --ptxas-options=-v \
-    -Xcompiler -Wall,-Wextra \
-    src/main.cu src/cpu_ref.cpp src/gpu_naive.cu src/gpu_tiled.cu \
-    -o pipeline -ldl 2>&1 | tee profiling/ptxas_report.txt
+make ARCH="${ARCH}" ptxas 2>&1 | tee profiling/ptxas_report.txt
 
 echo ""
 echo "=== [2/5] Running --mode profile (device specs & theoretical occupancy) ==="

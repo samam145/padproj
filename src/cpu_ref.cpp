@@ -59,6 +59,28 @@ std::vector<float> build_gaussian_kernel(int ksize) {
     return kernel;
 }
 
+std::vector<float> build_gaussian_kernel_1d(int ksize) {
+    const float sigma = gaussian_sigma_for_size(ksize);
+    const int radius = ksize / 2;
+    const float two_sigma_sq = 2.0f * sigma * sigma;
+
+    std::vector<float> kernel(static_cast<std::size_t>(ksize), 0.0f);
+    float sum = 0.0f;
+
+    for (int d = -radius; d <= radius; ++d) {
+        const float dist_sq = static_cast<float>(d * d);
+        const float weight = std::exp(-dist_sq / two_sigma_sq);
+        kernel[static_cast<std::size_t>(d + radius)] = weight;
+        sum += weight;
+    }
+
+    for (float& w : kernel) {
+        w /= sum;
+    }
+
+    return kernel;
+}
+
 void gaussian_blur_cpu(const unsigned char* in,
                        unsigned char* out,
                        int w,
@@ -115,5 +137,17 @@ void sobel_cpu(const unsigned char* in,
             const float mag = std::sqrt(gx * gx + gy * gy);
             out[y * w + x] = float_to_u8(mag);
         }
+    }
+}
+
+void threshold_cpu(const unsigned char* in,
+                   unsigned char* out,
+                   int w,
+                   int h,
+                   unsigned char thresh) {
+    const std::size_t n =
+        static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
+    for (std::size_t i = 0; i < n; ++i) {
+        out[i] = (in[i] >= thresh) ? 255 : 0;
     }
 }
