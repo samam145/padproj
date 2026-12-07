@@ -1,0 +1,66 @@
+#ifndef TIMING_H
+#define TIMING_H
+
+#include "cuda_utils.h"
+
+#include <chrono>
+
+class CpuTimer {
+public:
+    void start() {
+        start_ = std::chrono::high_resolution_clock::now();
+    }
+
+    // Returns elapsed time in milliseconds.
+    double stop_ms() const {
+        auto end = std::chrono::high_resolution_clock::now();
+        std::chrono::duration<double, std::milli> diff = end - start_;
+        return diff.count();
+    }
+
+private:
+    std::chrono::high_resolution_clock::time_point start_{};
+};
+
+#if defined(__CUDACC__) || defined(USE_CUDA)
+class GpuEventTimer {
+public:
+    GpuEventTimer() {
+        CUDA_CHECK(cudaEventCreate(&start_));
+        CUDA_CHECK(cudaEventCreate(&stop_));
+    }
+
+    ~GpuEventTimer() {
+        if (start_ != nullptr) {
+            cudaEventDestroy(start_);
+        }
+        if (stop_ != nullptr) {
+            cudaEventDestroy(stop_);
+        }
+    }
+
+    GpuEventTimer(const GpuEventTimer&) = delete;
+    GpuEventTimer& operator=(const GpuEventTimer&) = delete;
+
+    void record_start(cudaStream_t stream = 0) {
+        CUDA_CHECK(cudaEventRecord(start_, stream));
+    }
+
+    void record_stop(cudaStream_t stream = 0) {
+        CUDA_CHECK(cudaEventRecord(stop_, stream));
+    }
+
+    // Call after synchronizing the stream/device to retrieve elapsed milliseconds.
+    float elapsed_ms() const {
+        float ms = 0.0f;
+        CUDA_CHECK(cudaEventElapsedTime(&ms, start_, stop_));
+        return ms;
+    }
+
+private:
+    cudaEvent_t start_ = nullptr;
+    cudaEvent_t stop_ = nullptr;
+};
+#endif
+
+#endif // TIMING_H

@@ -1,0 +1,8 @@
+pipeline
+pipeline.exe
+*.o
+*.obj
+tools/__pycache__/
+images/in/*.pgm
+images/out/
+*.nsys-rep
