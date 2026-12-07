@@ -19,6 +19,14 @@ void gaussian_blur_cpu(const unsigned char* in,
                        int h,
                        int ksize);
 
+// CPU reference separable 1D Gaussian blur (horizontal uchar->float, then vertical float->uchar)
+// matching the exact pass and accumulation order of gpu_separable.cu.
+void gaussian_blur_separable_cpu(const unsigned char* in,
+                                 unsigned char* out,
+                                 int w,
+                                 int h,
+                                 int ksize);
+
 // CPU reference 3x3 Sobel edge magnitude (clamp-to-edge, float accumulation, sqrt(Gx^2+Gy^2)).
 void sobel_cpu(const unsigned char* in,
                unsigned char* out,

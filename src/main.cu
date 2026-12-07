@@ -543,9 +543,11 @@ int run_ext_benchmark_suite(int runs, unsigned char thresh, int batch_size, int 
     for (int sz : {512, 1024, 2048, 4096}) {
         const ImagePGM& img = get_img(sz);
         const std::size_t n = static_cast<std::size_t>(sz) * static_cast<std::size_t>(sz);
-        std::vector<unsigned char> cb(n), ce(n), gb(n), ge(n);
+        std::vector<unsigned char> cb(n), ce(n), cb_sep(n), ce_sep(n), gb(n), ge(n);
         gaussian_blur_cpu(img.data.data(), cb.data(), sz, sz, 5);
         sobel_cpu(cb.data(), ce.data(), sz, sz);
+        gaussian_blur_separable_cpu(img.data.data(), cb_sep.data(), sz, sz, 5);
+        sobel_cpu(cb_sep.data(), ce_sep.data(), sz, sz);
 
         for (const char* ver_c : {"naive", "tiled", "separable"}) {
             const std::string ver(ver_c);
@@ -557,16 +559,23 @@ int run_ext_benchmark_suite(int runs, unsigned char thresh, int batch_size, int 
             } else {
                 t = run_pipeline_separable_gpu(img.data.data(), gb.data(), ge.data(), sz, sz, 5, 16, runs);
             }
-            const VerifyResult vb = compare_images(cb.data(), gb.data(), n);
-            const VerifyResult ve = compare_images(ce.data(), ge.data(), n);
+            const unsigned char* ref_b = (ver == "separable") ? cb_sep.data() : cb.data();
+            const unsigned char* ref_e = (ver == "separable") ? ce_sep.data() : ce.data();
+            const VerifyResult vb = compare_images(ref_b, gb.data(), n);
+            const VerifyResult ve = compare_images(ref_e, ge.data(), n);
+            const VerifyResult vb2d = compare_images(cb.data(), gb.data(), n);
             const int md = std::max(vb.max_abs_diff, ve.max_abs_diff);
-            if (!vb.passed() || !ve.passed()) all_ok = false;
+            if (!vb.passed() || !ve.passed() || !vb2d.passed()) all_ok = false;
             write_row("ext1_sep_size", sz, 5, 16, ver,
                       t.blur_kernel_ms, t.sobel_kernel_ms, 0.0,
                       t.total_kernel_ms, t.end_to_end_ms, t.h2d_ms, t.d2h_ms, md);
             std::cout << "  size=" << sz << " " << ver << ": blur=" << std::fixed
                       << std::setprecision(3) << t.blur_kernel_ms << " ms, total_kern="
-                      << t.total_kernel_ms << " ms, max_diff=" << md << "\n";
+                      << t.total_kernel_ms << " ms, max_diff=" << md;
+            if (ver == "separable") {
+                std::cout << " (blur_vs_2d=" << vb2d.max_abs_diff << ")";
+            }
+            std::cout << "\n";
         }
     }
 
@@ -576,12 +585,14 @@ int run_ext_benchmark_suite(int runs, unsigned char thresh, int batch_size, int 
         const int sz = 2048;
         const ImagePGM& img = get_img(sz);
         const std::size_t n = static_cast<std::size_t>(sz) * static_cast<std::size_t>(sz);
-        std::vector<unsigned char> cb(n), ce(n), gb(n), ge(n);
+        std::vector<unsigned char> cb(n), ce(n), cb_sep(n), ce_sep(n), gb(n), ge(n);
         for (int k : {3, 5, 7}) {
             gaussian_blur_cpu(img.data.data(), cb.data(), sz, sz, k);
             sobel_cpu(cb.data(), ce.data(), sz, sz);
+            gaussian_blur_separable_cpu(img.data.data(), cb_sep.data(), sz, sz, k);
+            sobel_cpu(cb_sep.data(), ce_sep.data(), sz, sz);
             for (const char* ver_c : {"naive", "tiled", "separable"}) {
-            const std::string ver(ver_c);
+                const std::string ver(ver_c);
                 GpuPipelineTiming t{};
                 if (ver == "naive") {
                     t = run_pipeline_naive_gpu(img.data.data(), gb.data(), ge.data(), sz, sz, k, 16, runs);
@@ -590,16 +601,23 @@ int run_ext_benchmark_suite(int runs, unsigned char thresh, int batch_size, int 
                 } else {
                     t = run_pipeline_separable_gpu(img.data.data(), gb.data(), ge.data(), sz, sz, k, 16, runs);
                 }
-                const VerifyResult vb = compare_images(cb.data(), gb.data(), n);
-                const VerifyResult ve = compare_images(ce.data(), ge.data(), n);
+                const unsigned char* ref_b = (ver == "separable") ? cb_sep.data() : cb.data();
+                const unsigned char* ref_e = (ver == "separable") ? ce_sep.data() : ce.data();
+                const VerifyResult vb = compare_images(ref_b, gb.data(), n);
+                const VerifyResult ve = compare_images(ref_e, ge.data(), n);
+                const VerifyResult vb2d = compare_images(cb.data(), gb.data(), n);
                 const int md = std::max(vb.max_abs_diff, ve.max_abs_diff);
-                if (!vb.passed() || !ve.passed()) all_ok = false;
+                if (!vb.passed() || !ve.passed() || !vb2d.passed()) all_ok = false;
                 write_row("ext1_sep_ksize", sz, k, 16, ver,
                           t.blur_kernel_ms, t.sobel_kernel_ms, 0.0,
                           t.total_kernel_ms, t.end_to_end_ms, t.h2d_ms, t.d2h_ms, md);
                 std::cout << "  ksize=" << k << " " << ver << ": blur=" << std::fixed
                           << std::setprecision(3) << t.blur_kernel_ms << " ms, total_kern="
-                          << t.total_kernel_ms << " ms, max_diff=" << md << "\n";
+                          << t.total_kernel_ms << " ms, max_diff=" << md;
+                if (ver == "separable") {
+                    std::cout << " (blur_vs_2d=" << vb2d.max_abs_diff << ")";
+                }
+                std::cout << "\n";
             }
         }
     }
@@ -919,7 +937,11 @@ int main(int argc, char** argv) {
                 NVTX_RANGE("Verify_CPU_Ref");
                 std::vector<unsigned char> cpu_blur(n, 0);
                 std::vector<unsigned char> cpu_edges(n, 0);
-                gaussian_blur_cpu(img.data.data(), cpu_blur.data(), img.width, img.height, ksize);
+                if (mode == "separable") {
+                    gaussian_blur_separable_cpu(img.data.data(), cpu_blur.data(), img.width, img.height, ksize);
+                } else {
+                    gaussian_blur_cpu(img.data.data(), cpu_blur.data(), img.width, img.height, ksize);
+                }
                 sobel_cpu(cpu_blur.data(), cpu_edges.data(), img.width, img.height);
 
                 const VerifyResult blur_res = compare_images(cpu_blur.data(), blurred.data(), n);
@@ -929,6 +951,16 @@ int main(int argc, char** argv) {
 
                 if (!blur_res.passed() || !edges_res.passed()) {
                     exit_code = 1;
+                }
+
+                if (mode == "separable") {
+                    std::vector<unsigned char> cpu_blur_2d(n, 0);
+                    gaussian_blur_cpu(img.data.data(), cpu_blur_2d.data(), img.width, img.height, ksize);
+                    const VerifyResult vs_2d = compare_images(cpu_blur_2d.data(), blurred.data(), n);
+                    print_verify_result("blur_vs_2d", vs_2d);
+                    if (!vs_2d.passed()) {
+                        exit_code = 1;
+                    }
                 }
 
                 if (mode == "stage3") {

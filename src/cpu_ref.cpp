@@ -106,6 +106,45 @@ void gaussian_blur_cpu(const unsigned char* in,
     }
 }
 
+void gaussian_blur_separable_cpu(const unsigned char* in,
+                                 unsigned char* out,
+                                 int w,
+                                 int h,
+                                 int ksize) {
+    const std::vector<float> kernel = build_gaussian_kernel_1d(ksize);
+    const int radius = ksize / 2;
+    const std::size_t n =
+        static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
+    std::vector<float> temp(n, 0.0f);
+
+    // Horizontal pass: unsigned char -> float intermediate (clamp-to-edge on X).
+    for (int y = 0; y < h; ++y) {
+        const int row = y * w;
+        for (int x = 0; x < w; ++x) {
+            float acc = 0.0f;
+            for (int dx = -radius; dx <= radius; ++dx) {
+                const int sx = clamp_coord(x + dx, 0, w - 1);
+                acc += static_cast<float>(in[row + sx]) *
+                       kernel[static_cast<std::size_t>(dx + radius)];
+            }
+            temp[static_cast<std::size_t>(row + x)] = acc;
+        }
+    }
+
+    // Vertical pass: float intermediate -> rounded/clamped unsigned char (clamp-to-edge on Y).
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            float acc = 0.0f;
+            for (int dy = -radius; dy <= radius; ++dy) {
+                const int sy = clamp_coord(y + dy, 0, h - 1);
+                acc += temp[static_cast<std::size_t>(sy * w + x)] *
+                       kernel[static_cast<std::size_t>(dy + radius)];
+            }
+            out[y * w + x] = float_to_u8(acc);
+        }
+    }
+}
+
 void sobel_cpu(const unsigned char* in,
                unsigned char* out,
                int w,
