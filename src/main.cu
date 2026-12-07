@@ -9,27 +9,39 @@
 #include "gpu_tiled.h"
 #endif
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <exception>
+#include <filesystem>
+#include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <map>
+#include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
+
+#define PADPROJ_STR_HELPER(x) #x
+#define PADPROJ_STR(x) PADPROJ_STR_HELPER(x)
+#ifndef CUDA_ARCH_NAME
+#define CUDA_ARCH_NAME sm_75
+#endif
 
 namespace {
 
 void print_usage(const char* prog) {
     std::cout
         << "Usage: " << prog
-        << " --in <input.pgm> [--ksize 3|5|7] [--mode cpu|naive|tiled] "
+        << " --in <input.pgm> [--ksize 3|5|7] [--mode cpu|naive|tiled|tiled_global|bench] "
            "[--block 8|16|32] [--out-prefix <prefix>] [--runs <N>] "
            "[--verify] [--debug]\n"
         << "Options:\n"
-        << "  --in <path>          Input 8-bit binary PGM (P5) file (required)\n"
+        << "  --in <path>          Input 8-bit binary PGM (P5) file (required unless --mode bench)\n"
         << "  --ksize <3|5|7>      Gaussian kernel size (default: 5)\n"
-        << "  --mode <cpu|naive|tiled> Execution mode (default: cpu)\n"
+        << "  --mode <mode>        cpu | naive | tiled | tiled_global | bench (default: cpu)\n"
         << "  --block <8|16|32>    CUDA thread block dimension (BxB, default: 16)\n"
         << "  --out-prefix <path>  Output prefix for *_blur.pgm and *_edges.pgm "
            "(default: images/out/out)\n"
@@ -88,6 +100,348 @@ void print_gaussian_kernel(int ksize) {
     std::cout << "Kernel sum = " << std::setprecision(7) << sum << "\n";
 }
 
+struct CpuBenchResult {
+    double blur_ms = 0.0;
+    double sobel_ms = 0.0;
+    double total_ms = 0.0;
+    double total_std_ms = 0.0;
+    std::vector<unsigned char> blurred;
+    std::vector<unsigned char> edges;
+};
+
+CpuBenchResult run_cpu_timed(const ImagePGM& img, int ksize, int runs) {
+    const std::size_t n =
+        static_cast<std::size_t>(img.width) * static_cast<std::size_t>(img.height);
+    CpuBenchResult res;
+    res.blurred.assign(n, 0);
+    res.edges.assign(n, 0);
+
+    // 1 warm-up run (discarded).
+    gaussian_blur_cpu(img.data.data(), res.blurred.data(), img.width, img.height, ksize);
+    sobel_cpu(res.blurred.data(), res.edges.data(), img.width, img.height);
+
+    CpuTimer timer;
+    std::vector<double> blur_samples;
+    std::vector<double> sobel_samples;
+    std::vector<double> total_samples;
+    blur_samples.reserve(static_cast<std::size_t>(runs));
+    sobel_samples.reserve(static_cast<std::size_t>(runs));
+    total_samples.reserve(static_cast<std::size_t>(runs));
+
+    for (int r = 0; r < runs; ++r) {
+        timer.start();
+        gaussian_blur_cpu(img.data.data(), res.blurred.data(), img.width, img.height, ksize);
+        const double b_ms = timer.stop_ms();
+
+        timer.start();
+        sobel_cpu(res.blurred.data(), res.edges.data(), img.width, img.height);
+        const double s_ms = timer.stop_ms();
+
+        blur_samples.push_back(b_ms);
+        sobel_samples.push_back(s_ms);
+        total_samples.push_back(b_ms + s_ms);
+    }
+
+    double unused_std = 0.0;
+    compute_mean_std(blur_samples, res.blur_ms, unused_std);
+    compute_mean_std(sobel_samples, res.sobel_ms, unused_std);
+    compute_mean_std(total_samples, res.total_ms, res.total_std_ms);
+    return res;
+}
+
+#ifndef CPU_ONLY
+
+struct BenchRow {
+    std::string experiment;
+    int image_size = 0;
+    int ksize = 5;
+    int block = 0;
+    std::string version;
+    double cpu_ms = 0.0;
+    double kernel_ms = 0.0;
+    double e2e_ms = 0.0;
+    double h2d_ms = 0.0;
+    double d2h_ms = 0.0;
+    double speedup_kernel = 0.0;
+    double speedup_e2e = 0.0;
+    int max_diff = 0;
+    double blur_ms = 0.0;
+    double sobel_ms = 0.0;
+    double cpu_std_ms = 0.0;
+    double kernel_std_ms = 0.0;
+    double e2e_std_ms = 0.0;
+};
+
+void write_csv_header(std::ostream& os) {
+    os << "experiment,image_size,ksize,block,version,"
+          "cpu_ms,kernel_ms,e2e_ms,h2d_ms,d2h_ms,"
+          "speedup_kernel,speedup_e2e,max_diff,"
+          "blur_ms,sobel_ms,cpu_std_ms,kernel_std_ms,e2e_std_ms\n";
+}
+
+void write_csv_row(std::ostream& os, const BenchRow& r) {
+    os << r.experiment << ","
+       << r.image_size << ","
+       << r.ksize << ","
+       << r.block << ","
+       << r.version << ","
+       << std::fixed << std::setprecision(4)
+       << r.cpu_ms << ","
+       << r.kernel_ms << ","
+       << r.e2e_ms << ","
+       << r.h2d_ms << ","
+       << r.d2h_ms << ","
+       << std::setprecision(3)
+       << r.speedup_kernel << ","
+       << r.speedup_e2e << ","
+       << r.max_diff << ","
+       << std::setprecision(4)
+       << r.blur_ms << ","
+       << r.sobel_ms << ","
+       << r.cpu_std_ms << ","
+       << r.kernel_std_ms << ","
+       << r.e2e_std_ms << "\n";
+}
+
+void write_setup_info(const std::string& path, int runs) {
+    int device = 0;
+    CUDA_CHECK(cudaGetDevice(&device));
+    cudaDeviceProp prop{};
+    CUDA_CHECK(cudaGetDeviceProperties(&prop, device));
+
+    int runtime_ver = 0;
+    int driver_ver = 0;
+    CUDA_CHECK(cudaRuntimeGetVersion(&runtime_ver));
+    CUDA_CHECK(cudaDriverGetVersion(&driver_ver));
+
+    std::ofstream out(path);
+    if (!out) {
+        throw std::runtime_error("Failed to open setup file for writing: " + path);
+    }
+
+    out << "GPU Model:               " << prop.name << "\n"
+        << "Compute Capability:      " << prop.major << "." << prop.minor << "\n"
+        << "Multiprocessors (SMs):   " << prop.multiProcessorCount << "\n"
+        << "Global Memory (MB):      " << (prop.totalGlobalMem / (1024ULL * 1024ULL)) << "\n"
+        << "Shared Mem / Block (B):  " << prop.sharedMemPerBlock << "\n"
+        << "Max Threads / Block:     " << prop.maxThreadsPerBlock << "\n"
+        << "Warp Size:               " << prop.warpSize << "\n"
+        << "CUDA Driver Version:     " << (driver_ver / 1000) << "." << ((driver_ver % 100) / 10) << "\n"
+        << "CUDA Runtime Version:    " << (runtime_ver / 1000) << "." << ((runtime_ver % 100) / 10) << "\n"
+        << "Build Command / Flags:   nvcc -O2 -std=c++17 -arch=" << PADPROJ_STR(CUDA_ARCH_NAME) << " --fmad=false\n"
+        << "Timed Runs per Config:   " << runs << " (+1 warmup discarded)\n";
+}
+
+int run_benchmark_suite(int runs) {
+    std::filesystem::create_directories("results/plots");
+    write_setup_info("results/setup.txt", runs);
+    std::cout << "Wrote GPU & build metadata to results/setup.txt\n";
+
+    std::map<int, ImagePGM> image_cache;
+    std::map<std::pair<int, int>, CpuBenchResult> cpu_cache;
+
+    auto get_image = [&](int sz) -> const ImagePGM& {
+        auto it = image_cache.find(sz);
+        if (it != image_cache.end()) {
+            return it->second;
+        }
+        const std::string path =
+            (sz == 16) ? "images/in/debug_16x16.pgm"
+                       : ("images/in/natural_" + std::to_string(sz) + ".pgm");
+        if (!std::filesystem::exists(path)) {
+            throw std::runtime_error(
+                "Missing test image " + path + " (run `python3 tools/gen_images.py` first).");
+        }
+        ImagePGM loaded = read_pgm(path);
+        auto inserted = image_cache.emplace(sz, std::move(loaded));
+        return inserted.first->second;
+    };
+
+    auto get_cpu = [&](int sz, int ksize) -> const CpuBenchResult& {
+        const auto key = std::make_pair(sz, ksize);
+        auto it = cpu_cache.find(key);
+        if (it != cpu_cache.end()) {
+            return it->second;
+        }
+        const ImagePGM& img = get_image(sz);
+        std::cout << "  [CPU baseline] size=" << sz << "x" << sz
+                  << " ksize=" << ksize << " ..." << std::flush;
+        CpuBenchResult res = run_cpu_timed(img, ksize, runs);
+        std::cout << " " << std::fixed << std::setprecision(3)
+                  << res.total_ms << " ms (std=" << res.total_std_ms << ")\n";
+        auto inserted = cpu_cache.emplace(key, std::move(res));
+        return inserted.first->second;
+    };
+
+    std::vector<BenchRow> all_rows;
+    bool all_verified = true;
+
+    auto record_cpu_row = [&](const std::string& exp, int sz, int ksize) {
+        const CpuBenchResult& cpu = get_cpu(sz, ksize);
+        BenchRow r;
+        r.experiment = exp;
+        r.image_size = sz;
+        r.ksize = ksize;
+        r.block = 0;
+        r.version = "cpu";
+        r.cpu_ms = cpu.total_ms;
+        r.kernel_ms = cpu.total_ms;
+        r.e2e_ms = cpu.total_ms;
+        r.h2d_ms = 0.0;
+        r.d2h_ms = 0.0;
+        r.speedup_kernel = 1.0;
+        r.speedup_e2e = 1.0;
+        r.max_diff = 0;
+        r.blur_ms = cpu.blur_ms;
+        r.sobel_ms = cpu.sobel_ms;
+        r.cpu_std_ms = cpu.total_std_ms;
+        r.kernel_std_ms = cpu.total_std_ms;
+        r.e2e_std_ms = cpu.total_std_ms;
+        all_rows.push_back(r);
+    };
+
+    auto record_gpu_row = [&](const std::string& exp,
+                              int sz,
+                              int ksize,
+                              int block,
+                              const std::string& version) {
+        const ImagePGM& img = get_image(sz);
+        const CpuBenchResult& cpu = get_cpu(sz, ksize);
+        const std::size_t n =
+            static_cast<std::size_t>(img.width) * static_cast<std::size_t>(img.height);
+        std::vector<unsigned char> blurred(n, 0);
+        std::vector<unsigned char> edges(n, 0);
+
+        GpuPipelineTiming t{};
+        if (version == "naive") {
+            t = run_pipeline_naive_gpu(img.data.data(), blurred.data(), edges.data(),
+                                       img.width, img.height, ksize, block, runs);
+        } else if (version == "tiled") {
+            t = run_pipeline_tiled_gpu(img.data.data(), blurred.data(), edges.data(),
+                                       img.width, img.height, ksize, block, runs);
+        } else if (version == "tiled_global") {
+            t = run_pipeline_tiled_global_gpu(img.data.data(), blurred.data(), edges.data(),
+                                              img.width, img.height, ksize, block, runs);
+        } else {
+            throw std::invalid_argument("Unknown benchmark GPU version: " + version);
+        }
+
+        const VerifyResult b_ver = compare_images(cpu.blurred.data(), blurred.data(), n);
+        const VerifyResult e_ver = compare_images(cpu.edges.data(), edges.data(), n);
+        const int max_diff = std::max(b_ver.max_abs_diff, e_ver.max_abs_diff);
+        if (!b_ver.passed() || !e_ver.passed()) {
+            all_verified = false;
+        }
+
+        BenchRow r;
+        r.experiment = exp;
+        r.image_size = sz;
+        r.ksize = ksize;
+        r.block = block;
+        r.version = version;
+        r.cpu_ms = cpu.total_ms;
+        r.kernel_ms = t.total_kernel_ms;
+        r.e2e_ms = t.end_to_end_ms;
+        r.h2d_ms = t.h2d_ms;
+        r.d2h_ms = t.d2h_ms;
+        r.speedup_kernel = (t.total_kernel_ms > 0.0) ? (cpu.total_ms / t.total_kernel_ms) : 0.0;
+        r.speedup_e2e = (t.end_to_end_ms > 0.0) ? (cpu.total_ms / t.end_to_end_ms) : 0.0;
+        r.max_diff = max_diff;
+        r.blur_ms = t.blur_kernel_ms;
+        r.sobel_ms = t.sobel_kernel_ms;
+        r.cpu_std_ms = cpu.total_std_ms;
+        r.kernel_std_ms = t.total_kernel_std_ms;
+        r.e2e_std_ms = t.end_to_end_std_ms;
+        all_rows.push_back(r);
+
+        std::cout << "  [" << exp << "] " << version
+                  << " size=" << sz << " k=" << ksize << " b=" << block
+                  << " | kern=" << std::fixed << std::setprecision(3) << r.kernel_ms
+                  << " ms (x" << std::setprecision(1) << r.speedup_kernel << ")"
+                  << " | e2e=" << std::setprecision(3) << r.e2e_ms
+                  << " ms (x" << std::setprecision(1) << r.speedup_e2e << ")"
+                  << " | max_diff=" << r.max_diff << "\n";
+    };
+
+    // Experiment 1: Image size scaling (512, 1024, 2048, 4096; k=5, block=16)
+    std::cout << "\n=== Experiment 1: Image Size Scaling ===\n";
+    for (int sz : {512, 1024, 2048, 4096}) {
+        record_cpu_row("exp1_image_size", sz, 5);
+        record_gpu_row("exp1_image_size", sz, 5, 16, "naive");
+        record_gpu_row("exp1_image_size", sz, 5, 16, "tiled");
+    }
+
+    // Experiment 2: Block size sweep (8, 16, 32 on 2048x2048; k=5)
+    std::cout << "\n=== Experiment 2: Block Size Sweep ===\n";
+    for (int b : {8, 16, 32}) {
+        record_gpu_row("exp2_block_size", 2048, 5, b, "naive");
+        record_gpu_row("exp2_block_size", 2048, 5, b, "tiled");
+    }
+
+    // Experiment 3: Filter size sweep (3, 5, 7 on 2048x2048; block=16)
+    std::cout << "\n=== Experiment 3: Filter Size Sweep ===\n";
+    for (int k : {3, 5, 7}) {
+        record_cpu_row("exp3_filter_size", 2048, k);
+        record_gpu_row("exp3_filter_size", 2048, k, 16, "naive");
+        record_gpu_row("exp3_filter_size", 2048, k, 16, "tiled");
+    }
+
+    // Experiment 4: Naive vs Tiled ablation (shared memory vs constant memory + small-image case)
+    std::cout << "\n=== Experiment 4: Naive vs Tiled Ablation ===\n";
+    for (int k : {3, 5, 7}) {
+        record_gpu_row("exp4_naive_vs_tiled", 2048, k, 16, "naive");
+        record_gpu_row("exp4_naive_vs_tiled", 2048, k, 16, "tiled_global");
+        record_gpu_row("exp4_naive_vs_tiled", 2048, k, 16, "tiled");
+    }
+    // Small-image low-gain case (128x128, k=3)
+    record_gpu_row("exp4_naive_vs_tiled", 128, 3, 16, "naive");
+    record_gpu_row("exp4_naive_vs_tiled", 128, 3, 16, "tiled_global");
+    record_gpu_row("exp4_naive_vs_tiled", 128, 3, 16, "tiled");
+
+    // Experiment 5: Kernel vs End-to-End & break-even size (16..4096; k=5, block=16)
+    std::cout << "\n=== Experiment 5: Kernel vs End-to-End & Break-Even Size ===\n";
+    for (int sz : {16, 64, 128, 256, 512, 1024, 2048, 4096}) {
+        record_cpu_row("exp5_kernel_vs_e2e", sz, 5);
+        record_gpu_row("exp5_kernel_vs_e2e", sz, 5, 16, "naive");
+        record_gpu_row("exp5_kernel_vs_e2e", sz, 5, 16, "tiled");
+    }
+
+    // Write master CSV + per-experiment CSVs
+    const std::string master_csv = "results/benchmarks.csv";
+    std::ofstream master_out(master_csv);
+    if (!master_out) {
+        throw std::runtime_error("Failed to open " + master_csv + " for writing.");
+    }
+    write_csv_header(master_out);
+
+    std::map<std::string, std::vector<BenchRow>> by_exp;
+    for (const BenchRow& r : all_rows) {
+        write_csv_row(master_out, r);
+        by_exp[r.experiment].push_back(r);
+    }
+
+    for (const auto& kv : by_exp) {
+        const std::string exp_csv = "results/" + kv.first + ".csv";
+        std::ofstream exp_out(exp_csv);
+        if (!exp_out) {
+            throw std::runtime_error("Failed to open " + exp_csv + " for writing.");
+        }
+        write_csv_header(exp_out);
+        for (const BenchRow& r : kv.second) {
+            write_csv_row(exp_out, r);
+        }
+    }
+
+    std::cout << "\nWrote " << all_rows.size() << " rows to " << master_csv
+              << " and per-experiment CSVs in results/.\n"
+              << "Overall verification: " << (all_verified ? "ALL PASS (max_diff <= 1)" : "FAIL")
+              << "\n";
+
+    return all_verified ? 0 : 1;
+}
+
+#endif // CPU_ONLY
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -128,12 +482,6 @@ int main(int argc, char** argv) {
         }
     }
 
-    if (in_path.empty()) {
-        std::cerr << "Error: --in <input.pgm> is required.\n";
-        print_usage(argv[0]);
-        return 1;
-    }
-
     if (ksize != 3 && ksize != 5 && ksize != 7) {
         std::cerr << "Error: --ksize must be 3, 5, or 7 (got " << ksize << ").\n";
         return 1;
@@ -149,9 +497,30 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    if (mode != "cpu" && mode != "naive" && mode != "tiled") {
+    if (mode != "cpu" && mode != "naive" && mode != "tiled" &&
+        mode != "tiled_global" && mode != "bench") {
         std::cerr << "Error: mode '" << mode
-                  << "' is not implemented (supported: cpu, naive, tiled).\n";
+                  << "' is not supported (use cpu, naive, tiled, tiled_global, or bench).\n";
+        return 1;
+    }
+
+    if (mode == "bench") {
+#ifdef CPU_ONLY
+        std::cerr << "Error: --mode bench requires a CUDA build (`make`).\n";
+        return 1;
+#else
+        try {
+            return run_benchmark_suite(runs);
+        } catch (const std::exception& ex) {
+            std::cerr << "Benchmark error: " << ex.what() << "\n";
+            return 1;
+        }
+#endif
+    }
+
+    if (in_path.empty()) {
+        std::cerr << "Error: --in <input.pgm> is required.\n";
+        print_usage(argv[0]);
         return 1;
     }
 
@@ -165,53 +534,41 @@ int main(int argc, char** argv) {
         std::vector<unsigned char> edges(n, 0);
 
         if (mode == "cpu") {
-            // 1 warm-up run (discarded from timing).
-            gaussian_blur_cpu(img.data.data(), blurred.data(), img.width, img.height, ksize);
-            sobel_cpu(blurred.data(), edges.data(), img.width, img.height);
-
-            // Timed runs (no file I/O inside timed regions).
-            CpuTimer timer;
-            double blur_total_ms = 0.0;
-            double sobel_total_ms = 0.0;
-
-            for (int r = 0; r < runs; ++r) {
-                timer.start();
-                gaussian_blur_cpu(img.data.data(), blurred.data(), img.width, img.height, ksize);
-                blur_total_ms += timer.stop_ms();
-
-                timer.start();
-                sobel_cpu(blurred.data(), edges.data(), img.width, img.height);
-                sobel_total_ms += timer.stop_ms();
-            }
-
-            const double blur_avg_ms = blur_total_ms / static_cast<double>(runs);
-            const double sobel_avg_ms = sobel_total_ms / static_cast<double>(runs);
-            const double total_avg_ms = blur_avg_ms + sobel_avg_ms;
+            const CpuBenchResult cpu = run_cpu_timed(img, ksize, runs);
+            blurred = cpu.blurred;
+            edges = cpu.edges;
 
             std::cout << "Input:  " << in_path << " (" << img.width << "x" << img.height << ")\n"
                       << "Mode:   " << mode << " | ksize=" << ksize << " | runs=" << runs
                       << " (+1 warmup)\n"
                       << std::fixed << std::setprecision(3)
-                      << "Timing (CPU): blur=" << blur_avg_ms << " ms, sobel=" << sobel_avg_ms
-                      << " ms, total=" << total_avg_ms << " ms\n";
+                      << "Timing (CPU): blur=" << cpu.blur_ms << " ms, sobel=" << cpu.sobel_ms
+                      << " ms, total=" << cpu.total_ms << " ms (std=" << cpu.total_std_ms
+                      << " ms)\n";
 
             if (verify) {
                 std::cout << "Verify: CPU mode is the reference implementation.\n";
             }
-        } else if (mode == "naive" || mode == "tiled") {
+        } else {
 #ifdef CPU_ONLY
             std::cerr << "Error: binary was compiled with CPU_ONLY; rebuild with nvcc "
                          "(`make`) to run --mode " << mode << ".\n";
             return 1;
 #else
-            const GpuPipelineTiming timing =
-                (mode == "naive")
-                    ? run_pipeline_naive_gpu(
-                          img.data.data(), blurred.data(), edges.data(),
-                          img.width, img.height, ksize, block_size, runs)
-                    : run_pipeline_tiled_gpu(
-                          img.data.data(), blurred.data(), edges.data(),
-                          img.width, img.height, ksize, block_size, runs);
+            GpuPipelineTiming timing{};
+            if (mode == "naive") {
+                timing = run_pipeline_naive_gpu(
+                    img.data.data(), blurred.data(), edges.data(),
+                    img.width, img.height, ksize, block_size, runs);
+            } else if (mode == "tiled") {
+                timing = run_pipeline_tiled_gpu(
+                    img.data.data(), blurred.data(), edges.data(),
+                    img.width, img.height, ksize, block_size, runs);
+            } else {
+                timing = run_pipeline_tiled_global_gpu(
+                    img.data.data(), blurred.data(), edges.data(),
+                    img.width, img.height, ksize, block_size, runs);
+            }
 
             std::cout << "Input:  " << in_path << " (" << img.width << "x" << img.height << ")\n"
                       << "Mode:   " << mode << " | ksize=" << ksize
@@ -220,9 +577,11 @@ int main(int argc, char** argv) {
                       << std::fixed << std::setprecision(3)
                       << "Timing (GPU kernel): blur=" << timing.blur_kernel_ms
                       << " ms, sobel=" << timing.sobel_kernel_ms
-                      << " ms, total=" << timing.total_kernel_ms << " ms\n"
+                      << " ms, total=" << timing.total_kernel_ms
+                      << " ms (std=" << timing.total_kernel_std_ms << " ms)\n"
                       << "Timing (GPU e2e):    " << timing.end_to_end_ms
-                      << " ms (H2D + kernels + D2H)\n";
+                      << " ms (std=" << timing.end_to_end_std_ms
+                      << " ms; h2d=" << timing.h2d_ms << " ms, d2h=" << timing.d2h_ms << " ms)\n";
 
             if (verify) {
                 std::vector<unsigned char> cpu_blur(n, 0);

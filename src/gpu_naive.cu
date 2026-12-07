@@ -146,18 +146,31 @@ GpuPipelineTiming run_pipeline_naive_gpu(const unsigned char* h_in,
 
     // Timed runs (no file I/O inside timed regions).
     GpuEventTimer e2e_timer;
+    GpuEventTimer h2d_timer;
     GpuEventTimer blur_timer;
     GpuEventTimer sobel_timer;
+    GpuEventTimer d2h_timer;
 
-    double blur_total_ms = 0.0;
-    double sobel_total_ms = 0.0;
-    double e2e_total_ms = 0.0;
+    std::vector<double> blur_samples;
+    std::vector<double> sobel_samples;
+    std::vector<double> kernel_samples;
+    std::vector<double> h2d_samples;
+    std::vector<double> d2h_samples;
+    std::vector<double> e2e_samples;
+    blur_samples.reserve(static_cast<std::size_t>(runs));
+    sobel_samples.reserve(static_cast<std::size_t>(runs));
+    kernel_samples.reserve(static_cast<std::size_t>(runs));
+    h2d_samples.reserve(static_cast<std::size_t>(runs));
+    d2h_samples.reserve(static_cast<std::size_t>(runs));
+    e2e_samples.reserve(static_cast<std::size_t>(runs));
 
     for (int r = 0; r < runs; ++r) {
         e2e_timer.record_start();
 
+        h2d_timer.record_start();
         CUDA_CHECK(cudaMemcpy(d_in, h_in, img_bytes, cudaMemcpyHostToDevice));
         CUDA_CHECK(cudaMemcpy(d_kernel, h_kernel.data(), kernel_bytes, cudaMemcpyHostToDevice));
+        h2d_timer.record_stop();
 
         blur_timer.record_start();
         blur_naive<<<grid, block>>>(d_in, d_blur, d_kernel, w, h, ksize);
@@ -169,15 +182,22 @@ GpuPipelineTiming run_pipeline_naive_gpu(const unsigned char* h_in,
         CUDA_CHECK_LAST();
         sobel_timer.record_stop();
 
+        d2h_timer.record_start();
         CUDA_CHECK(cudaMemcpy(h_blur_out, d_blur, img_bytes, cudaMemcpyDeviceToHost));
         CUDA_CHECK(cudaMemcpy(h_edges_out, d_edges, img_bytes, cudaMemcpyDeviceToHost));
+        d2h_timer.record_stop();
 
         e2e_timer.record_stop();
         CUDA_CHECK(cudaDeviceSynchronize());
 
-        blur_total_ms += static_cast<double>(blur_timer.elapsed_ms());
-        sobel_total_ms += static_cast<double>(sobel_timer.elapsed_ms());
-        e2e_total_ms += static_cast<double>(e2e_timer.elapsed_ms());
+        const double b_ms = static_cast<double>(blur_timer.elapsed_ms());
+        const double s_ms = static_cast<double>(sobel_timer.elapsed_ms());
+        blur_samples.push_back(b_ms);
+        sobel_samples.push_back(s_ms);
+        kernel_samples.push_back(b_ms + s_ms);
+        h2d_samples.push_back(static_cast<double>(h2d_timer.elapsed_ms()));
+        d2h_samples.push_back(static_cast<double>(d2h_timer.elapsed_ms()));
+        e2e_samples.push_back(static_cast<double>(e2e_timer.elapsed_ms()));
     }
 
     CUDA_CHECK(cudaFree(d_kernel));
@@ -186,9 +206,12 @@ GpuPipelineTiming run_pipeline_naive_gpu(const unsigned char* h_in,
     CUDA_CHECK(cudaFree(d_in));
 
     GpuPipelineTiming timing;
-    timing.blur_kernel_ms = blur_total_ms / static_cast<double>(runs);
-    timing.sobel_kernel_ms = sobel_total_ms / static_cast<double>(runs);
-    timing.total_kernel_ms = timing.blur_kernel_ms + timing.sobel_kernel_ms;
-    timing.end_to_end_ms = e2e_total_ms / static_cast<double>(runs);
+    double unused_std = 0.0;
+    compute_mean_std(blur_samples, timing.blur_kernel_ms, unused_std);
+    compute_mean_std(sobel_samples, timing.sobel_kernel_ms, unused_std);
+    compute_mean_std(kernel_samples, timing.total_kernel_ms, timing.total_kernel_std_ms);
+    compute_mean_std(h2d_samples, timing.h2d_ms, unused_std);
+    compute_mean_std(d2h_samples, timing.d2h_ms, unused_std);
+    compute_mean_std(e2e_samples, timing.end_to_end_ms, timing.end_to_end_std_ms);
     return timing;
 }

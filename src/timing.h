@@ -4,13 +4,45 @@
 #include "cuda_utils.h"
 
 #include <chrono>
+#include <cmath>
+#include <vector>
 
 struct GpuPipelineTiming {
     double blur_kernel_ms = 0.0;
     double sobel_kernel_ms = 0.0;
     double total_kernel_ms = 0.0;
+    double total_kernel_std_ms = 0.0;
+    double h2d_ms = 0.0;
+    double d2h_ms = 0.0;
     double end_to_end_ms = 0.0; // H2D + blur kernel + sobel kernel + D2H
+    double end_to_end_std_ms = 0.0;
 };
+
+inline void compute_mean_std(const std::vector<double>& samples,
+                             double& mean_out,
+                             double& std_out) {
+    if (samples.empty()) {
+        mean_out = 0.0;
+        std_out = 0.0;
+        return;
+    }
+    double sum = 0.0;
+    for (double v : samples) {
+        sum += v;
+    }
+    mean_out = sum / static_cast<double>(samples.size());
+
+    if (samples.size() < 2) {
+        std_out = 0.0;
+        return;
+    }
+    double sq_diff = 0.0;
+    for (double v : samples) {
+        const double d = v - mean_out;
+        sq_diff += d * d;
+    }
+    std_out = std::sqrt(sq_diff / static_cast<double>(samples.size() - 1));
+}
 
 class CpuTimer {
 public:

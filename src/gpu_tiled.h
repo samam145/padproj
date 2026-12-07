@@ -15,4 +15,15 @@ GpuPipelineTiming run_pipeline_tiled_gpu(const unsigned char* h_in,
                                          int block_size,
                                          int runs);
 
+// Ablation variant for Experiment 4: shared-memory tiling for image pixels,
+// but reads Gaussian filter coefficients from global memory instead of __constant__ memory.
+GpuPipelineTiming run_pipeline_tiled_global_gpu(const unsigned char* h_in,
+                                                unsigned char* h_blur_out,
+                                                unsigned char* h_edges_out,
+                                                int w,
+                                                int h,
+                                                int ksize,
+                                                int block_size,
+                                                int runs);
+
 #endif // GPU_TILED_H

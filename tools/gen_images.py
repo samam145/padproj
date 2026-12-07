@@ -209,8 +209,8 @@ def main() -> None:
     # 3. 16x16 debug image for hand border verification
     save_pgm_p5(make_debug_16x16(), out_dir / "debug_16x16.pgm")
 
-    # 4. Square size-scaling versions (512 already written above; generate 1024, 2048, 4096)
-    for sz in (1024, 2048, 4096):
+    # 4. Square size-scaling versions (64/128/256 for Exp 5 break-even; 512 already written; 1024/2048/4096)
+    for sz in (64, 128, 256, 1024, 2048, 4096):
         save_pgm_p5(make_natural(sz, sz), out_dir / f"natural_{sz}.pgm")
 
     print("Generated test images in images/in/:")
