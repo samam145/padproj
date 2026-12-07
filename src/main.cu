@@ -547,7 +547,8 @@ int run_ext_benchmark_suite(int runs, unsigned char thresh, int batch_size, int 
         gaussian_blur_cpu(img.data.data(), cb.data(), sz, sz, 5);
         sobel_cpu(cb.data(), ce.data(), sz, sz);
 
-        for (const std::string& ver : {"naive", "tiled", "separable"}) {
+        for (const char* ver_c : {"naive", "tiled", "separable"}) {
+            const std::string ver(ver_c);
             GpuPipelineTiming t{};
             if (ver == "naive") {
                 t = run_pipeline_naive_gpu(img.data.data(), gb.data(), ge.data(), sz, sz, 5, 16, runs);
@@ -579,7 +580,8 @@ int run_ext_benchmark_suite(int runs, unsigned char thresh, int batch_size, int 
         for (int k : {3, 5, 7}) {
             gaussian_blur_cpu(img.data.data(), cb.data(), sz, sz, k);
             sobel_cpu(cb.data(), ce.data(), sz, sz);
-            for (const std::string& ver : {"naive", "tiled", "separable"}) {
+            for (const char* ver_c : {"naive", "tiled", "separable"}) {
+            const std::string ver(ver_c);
                 GpuPipelineTiming t{};
                 if (ver == "naive") {
                     t = run_pipeline_naive_gpu(img.data.data(), gb.data(), ge.data(), sz, sz, k, 16, runs);

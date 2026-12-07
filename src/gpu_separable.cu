@@ -41,12 +41,12 @@ __global__ void blur_sep_horiz(const unsigned char* __restrict__ in,
                                int w,
                                int h,
                                int ksize) {
-    extern __shared__ unsigned char tile[];
+    extern __shared__ unsigned char tile_h[];
 
     const int radius = ksize / 2;
     const int tile_w = BX + 2 * radius;
-    const int tile_h = BY;
-    const int tile_elems = tile_w * tile_h;
+    const int tile_h_dim = BY;
+    const int tile_elems = tile_w * tile_h_dim;
 
     const int tile_x0 = static_cast<int>(blockIdx.x) * BX - radius;
     const int tile_y0 = static_cast<int>(blockIdx.y) * BY;
@@ -59,7 +59,7 @@ __global__ void blur_sep_horiz(const unsigned char* __restrict__ in,
         const int tx = idx % tile_w;
         const int gx = min(max(tile_x0 + tx, 0), w - 1);
         const int gy = min(max(tile_y0 + ty, 0), h - 1);
-        tile[idx] = in[gy * w + gx];
+        tile_h[idx] = in[gy * w + gx];
     }
 
     __syncthreads();
@@ -75,7 +75,7 @@ __global__ void blur_sep_horiz(const unsigned char* __restrict__ in,
     float acc = 0.0f;
 
     for (int dx = -radius; dx <= radius; ++dx) {
-        const float pixel = static_cast<float>(tile[srow + (tx_c + dx)]);
+        const float pixel = static_cast<float>(tile_h[srow + (tx_c + dx)]);
         acc += pixel * c_kernel_1d[dx + radius];
     }
 
@@ -100,12 +100,12 @@ __global__ void blur_sep_vert(const float* __restrict__ temp,
                               int w,
                               int h,
                               int ksize) {
-    extern __shared__ float tile[];
+    extern __shared__ float tile_v[];
 
     const int radius = ksize / 2;
     const int tile_w = BX;
-    const int tile_h = BY + 2 * radius;
-    const int tile_elems = tile_w * tile_h;
+    const int tile_h_dim = BY + 2 * radius;
+    const int tile_elems = tile_w * tile_h_dim;
 
     const int tile_x0 = static_cast<int>(blockIdx.x) * BX;
     const int tile_y0 = static_cast<int>(blockIdx.y) * BY - radius;
@@ -118,7 +118,7 @@ __global__ void blur_sep_vert(const float* __restrict__ temp,
         const int tx = idx % tile_w;
         const int gx = min(max(tile_x0 + tx, 0), w - 1);
         const int gy = min(max(tile_y0 + ty, 0), h - 1);
-        tile[idx] = temp[gy * w + gx];
+        tile_v[idx] = temp[gy * w + gx];
     }
 
     __syncthreads();
@@ -134,7 +134,7 @@ __global__ void blur_sep_vert(const float* __restrict__ temp,
     float acc = 0.0f;
 
     for (int dy = -radius; dy <= radius; ++dy) {
-        acc += tile[(ty_c + dy) * tile_w + tx] * c_kernel_1d[dy + radius];
+        acc += tile_v[(ty_c + dy) * tile_w + tx] * c_kernel_1d[dy + radius];
     }
 
     out[y * w + x] = float_to_u8_dev(acc);
