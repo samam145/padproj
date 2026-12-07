@@ -1,0 +1,54 @@
+Generating SQLite file profiling/tiled.sqlite from profiling/tiled.nsys-rep
+Processing [profiling/tiled.sqlite] with [/opt/nvidia/nsight-compute/2025.3.1/host/target-linux-x64/reports/cuda_gpu_kern_sum.py]... 
+
+ ** CUDA GPU Kernel Summary (cuda_gpu_kern_sum):
+
+ Time (%)  Total Time (ns)  Instances  Avg (ns)   Med (ns)   Min (ns)  Max (ns)  StdDev (ns)                                                 Name                                                
+ --------  ---------------  ---------  ---------  ---------  --------  --------  -----------  ---------------------------------------------------------------------------------------------------
+     64.3        5,558,380         11  505,307.3  505,237.0   504,886   505,782        309.1  void <unnamed>::blur_tiled<(int)16, (int)16>(const unsigned char *, unsigned char *, int, int, int)
+     35.7        3,083,808         11  280,346.2  280,442.0   279,898   280,698        246.6  void <unnamed>::sobel_tiled<(int)16, (int)16>(const unsigned char *, unsigned char *, int, int)    
+
+Processing [profiling/tiled.sqlite] with [/opt/nvidia/nsight-compute/2025.3.1/host/target-linux-x64/reports/cuda_gpu_mem_time_sum.py]... 
+
+ ** CUDA GPU MemOps Summary (by Time) (cuda_gpu_mem_time_sum):
+
+ Time (%)  Total Time (ns)  Count  Avg (ns)   Med (ns)   Min (ns)  Max (ns)  StdDev (ns)           Operation          
+ --------  ---------------  -----  ---------  ---------  --------  --------  -----------  ----------------------------
+     64.3       14,350,511     22  652,296.0  645,458.0   618,579   724,785     28,129.1  [CUDA memcpy Device-to-Host]
+     35.7        7,966,584     12  663,882.0  704,369.5       672   816,623    214,045.6  [CUDA memcpy Host-to-Device]
+
+Processing [profiling/tiled.sqlite] with [/opt/nvidia/nsight-compute/2025.3.1/host/target-linux-x64/reports/cuda_api_sum.py]... 
+
+ ** CUDA API Summary (cuda_api_sum):
+
+ Time (%)  Total Time (ns)  Num Calls    Avg (ns)     Med (ns)    Min (ns)   Max (ns)     StdDev (ns)            Name         
+ --------  ---------------  ---------  ------------  -----------  --------  -----------  -------------  ----------------------
+     80.2      176,132,279          3  58,710,759.7     79,601.0    72,764  175,979,914  101,558,066.8  cudaMalloc            
+     19.1       41,836,998         33   1,267,787.8  1,050,200.0   796,195    1,964,341      460,349.7  cudaMemcpy            
+      0.3          564,262          3     188,087.3    211,016.0   141,948      211,298       39,958.1  cudaFree              
+      0.2          375,612          1     375,612.0    375,612.0   375,612      375,612            0.0  cudaMemcpyToSymbol    
+      0.1          272,170         22      12,371.4     11,152.0     4,774       61,996       12,249.3  cudaLaunchKernel      
+      0.1          267,182        100       2,671.8      1,981.0     1,565        9,427        1,427.0  cudaEventRecord       
+      0.0           75,887         11       6,898.8      6,002.0     5,819       15,056        2,717.1  cudaDeviceSynchronize 
+      0.0           19,652         10       1,965.2        531.5       437       10,157        3,100.5  cudaEventCreate       
+      0.0            6,580         10         658.0        467.5       371        2,470          640.0  cudaEventDestroy      
+      0.0            5,318         22         241.7        245.5       111          524          116.2  cuKernelGetName       
+      0.0            1,741          2         870.5        870.5       473        1,268          562.1  cuLibraryGetKernel    
+      0.0              891          1         891.0        891.0       891          891            0.0  cuModuleGetLoadingMode
+
+Processing [profiling/tiled.sqlite] with [/opt/nvidia/nsight-compute/2025.3.1/host/target-linux-x64/reports/nvtx_sum.py]... 
+
+ ** NVTX Range Summary (nvtx_sum):
+
+ Time (%)  Total Time (ns)  Instances   Avg (ns)     Med (ns)    Min (ns)   Max (ns)   StdDev (ns)   Style         Range       
+ --------  ---------------  ---------  -----------  -----------  ---------  ---------  -----------  -------  ------------------
+     43.7       38,701,080         10  3,870,108.0  3,876,717.5  3,770,031  3,953,252     68,923.7  PushPop  :Tiled_TimedRun   
+     33.5       29,634,474         10  2,963,447.4  2,960,882.0  2,902,599  3,044,399     45,607.7  PushPop  :Tiled_D2H        
+      9.7        8,546,395         10    854,639.5    833,793.0    804,511    947,369     46,905.7  PushPop  :Tiled_H2D        
+      4.7        4,146,098          1  4,146,098.0  4,146,098.0  4,146,098  4,146,098          0.0  PushPop  :IO_WritePGM      
+      4.5        3,991,154          1  3,991,154.0  3,991,154.0  3,991,154  3,991,154          0.0  PushPop  :Tiled_Warmup     
+      3.1        2,774,943          1  2,774,943.0  2,774,943.0  2,774,943  2,774,943          0.0  PushPop  :IO_ReadPGM       
+      0.4          383,283          1    383,283.0    383,283.0    383,283    383,283          0.0  PushPop  :Tiled_ConstUpload
+      0.2          216,994         10     21,699.4     20,851.5     18,574     27,274      3,118.6  PushPop  :Tiled_BlurKernel 
+      0.1          114,188         10     11,418.8     10,711.5     10,321     17,618      2,205.3  PushPop  :Tiled_SobelKernel
+

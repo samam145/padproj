@@ -1,0 +1,34 @@
+=== CUDA Device & Theoretical Occupancy Report ===
+GPU Model:                 Tesla T4
+Compute Capability:        7.5
+SM Count:                  40
+Max Threads / SM:          1024
+Max Shared Mem / SM (B):   65536
+Max Shared Mem / Block (B):49152
+Memory Clock (kHz):        5001000
+Memory Bus Width (bits):   256
+Peak DRAM Bandwidth (GB/s):320.06
+
+--- Naive Kernels Theoretical Occupancy ---
+Kernel            Block   Smem(B)   Blocks/SM   Warps/SM    Occupancy(%)
+blur_naive        8x8     0         16          32          100.0
+sobel_naive       8x8     0         16          32          100.0
+blur_naive        16x16   0         4           32          100.0
+sobel_naive       16x16   0         4           32          100.0
+blur_naive        32x32   0         1           32          100.0
+sobel_naive       32x32   0         1           32          100.0
+
+--- Tiled Kernels Theoretical Occupancy ---
+Kernel                Block   Smem(B)   Blocks/SM   Warps/SM    Occupancy(%)
+blur_tiled(k=3)       8x8     100       16          32          100.0
+blur_tiled(k=5)       8x8     144       16          32          100.0
+blur_tiled(k=7)       8x8     196       16          32          100.0
+sobel_tiled           8x8     100       16          32          100.0
+blur_tiled(k=3)       16x16   324       4           32          100.0
+blur_tiled(k=5)       16x16   400       4           32          100.0
+blur_tiled(k=7)       16x16   484       4           32          100.0
+sobel_tiled           16x16   324       4           32          100.0
+blur_tiled(k=3)       32x32   1156      1           32          100.0
+blur_tiled(k=5)       32x32   1296      1           32          100.0
+blur_tiled(k=7)       32x32   1444      1           32          100.0
+sobel_tiled           32x32   1156      1           32          100.0

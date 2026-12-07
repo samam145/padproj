@@ -1,0 +1,11 @@
+GPU Model:               Tesla T4
+Compute Capability:      7.5
+Multiprocessors (SMs):   40
+Global Memory (MB):      14912
+Shared Mem / Block (B):  49152
+Max Threads / Block:     1024
+Warp Size:               32
+CUDA Driver Version:     13.0
+CUDA Runtime Version:    13.0
+Build Command / Flags:   nvcc -O2 -std=c++17 -arch=sm_75 --fmad=false
+Timed Runs per Config:   10 (+1 warmup discarded)

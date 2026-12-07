@@ -1,0 +1,58 @@
+ptxas info    : 0 bytes gmem
+ptxas info    : 0 bytes gmem
+ptxas info    : Compiling entry function '_ZN45_GLOBAL__N__4c2ab8fe_12_gpu_naive_cu_bafe1fa611sobel_naiveEPKhPhii' for 'sm_75'
+ptxas info    : Function properties for _ZN45_GLOBAL__N__4c2ab8fe_12_gpu_naive_cu_bafe1fa611sobel_naiveEPKhPhii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 24 registers, used 0 barriers, 376 bytes cmem[0]
+ptxas info    : Compile time = 7.862 ms
+ptxas info    : Compiling entry function '_ZN45_GLOBAL__N__4c2ab8fe_12_gpu_naive_cu_bafe1fa610blur_naiveEPKhPhPKfiii' for 'sm_75'
+ptxas info    : Function properties for _ZN45_GLOBAL__N__4c2ab8fe_12_gpu_naive_cu_bafe1fa610blur_naiveEPKhPhPKfiii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 33 registers, used 0 barriers, 388 bytes cmem[0]
+ptxas info    : Compile time = 6.972 ms
+ptxas info    : 0 bytes gmem, 196 bytes cmem[3]
+ptxas info    : Compiling entry function '_ZN45_GLOBAL__N__5d8fc0fe_12_gpu_tiled_cu_d524684c11sobel_tiledILi32ELi32EEEvPKhPhii' for 'sm_75'
+ptxas info    : Function properties for _ZN45_GLOBAL__N__5d8fc0fe_12_gpu_tiled_cu_d524684c11sobel_tiledILi32ELi32EEEvPKhPhii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 23 registers, used 1 barriers, 376 bytes cmem[0]
+ptxas info    : Compile time = 10.245 ms
+ptxas info    : Compiling entry function '_ZN45_GLOBAL__N__5d8fc0fe_12_gpu_tiled_cu_d524684c11sobel_tiledILi16ELi16EEEvPKhPhii' for 'sm_75'
+ptxas info    : Function properties for _ZN45_GLOBAL__N__5d8fc0fe_12_gpu_tiled_cu_d524684c11sobel_tiledILi16ELi16EEEvPKhPhii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 23 registers, used 1 barriers, 376 bytes cmem[0]
+ptxas info    : Compile time = 9.309 ms
+ptxas info    : Compiling entry function '_ZN45_GLOBAL__N__5d8fc0fe_12_gpu_tiled_cu_d524684c11sobel_tiledILi8ELi8EEEvPKhPhii' for 'sm_75'
+ptxas info    : Function properties for _ZN45_GLOBAL__N__5d8fc0fe_12_gpu_tiled_cu_d524684c11sobel_tiledILi8ELi8EEEvPKhPhii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 23 registers, used 1 barriers, 376 bytes cmem[0]
+ptxas info    : Compile time = 8.793 ms
+ptxas info    : Compiling entry function '_ZN45_GLOBAL__N__5d8fc0fe_12_gpu_tiled_cu_d524684c17blur_tiled_globalILi32ELi32EEEvPKhPhPKfiii' for 'sm_75'
+ptxas info    : Function properties for _ZN45_GLOBAL__N__5d8fc0fe_12_gpu_tiled_cu_d524684c17blur_tiled_globalILi32ELi32EEEvPKhPhPKfiii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 49 registers, used 1 barriers, 388 bytes cmem[0]
+ptxas info    : Compile time = 17.555 ms
+ptxas info    : Compiling entry function '_ZN45_GLOBAL__N__5d8fc0fe_12_gpu_tiled_cu_d524684c17blur_tiled_globalILi16ELi16EEEvPKhPhPKfiii' for 'sm_75'
+ptxas info    : Function properties for _ZN45_GLOBAL__N__5d8fc0fe_12_gpu_tiled_cu_d524684c17blur_tiled_globalILi16ELi16EEEvPKhPhPKfiii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 49 registers, used 1 barriers, 388 bytes cmem[0]
+ptxas info    : Compile time = 18.002 ms
+ptxas info    : Compiling entry function '_ZN45_GLOBAL__N__5d8fc0fe_12_gpu_tiled_cu_d524684c17blur_tiled_globalILi8ELi8EEEvPKhPhPKfiii' for 'sm_75'
+ptxas info    : Function properties for _ZN45_GLOBAL__N__5d8fc0fe_12_gpu_tiled_cu_d524684c17blur_tiled_globalILi8ELi8EEEvPKhPhPKfiii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 49 registers, used 1 barriers, 388 bytes cmem[0]
+ptxas info    : Compile time = 17.792 ms
+ptxas info    : Compiling entry function '_ZN45_GLOBAL__N__5d8fc0fe_12_gpu_tiled_cu_d524684c10blur_tiledILi32ELi32EEEvPKhPhiii' for 'sm_75'
+ptxas info    : Function properties for _ZN45_GLOBAL__N__5d8fc0fe_12_gpu_tiled_cu_d524684c10blur_tiledILi32ELi32EEEvPKhPhiii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 39 registers, used 1 barriers, 380 bytes cmem[0]
+ptxas info    : Compile time = 17.241 ms
+ptxas info    : Compiling entry function '_ZN45_GLOBAL__N__5d8fc0fe_12_gpu_tiled_cu_d524684c10blur_tiledILi16ELi16EEEvPKhPhiii' for 'sm_75'
+ptxas info    : Function properties for _ZN45_GLOBAL__N__5d8fc0fe_12_gpu_tiled_cu_d524684c10blur_tiledILi16ELi16EEEvPKhPhiii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 39 registers, used 1 barriers, 380 bytes cmem[0]
+ptxas info    : Compile time = 17.351 ms
+ptxas info    : Compiling entry function '_ZN45_GLOBAL__N__5d8fc0fe_12_gpu_tiled_cu_d524684c10blur_tiledILi8ELi8EEEvPKhPhiii' for 'sm_75'
+ptxas info    : Function properties for _ZN45_GLOBAL__N__5d8fc0fe_12_gpu_tiled_cu_d524684c10blur_tiledILi8ELi8EEEvPKhPhiii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 39 registers, used 1 barriers, 380 bytes cmem[0]
+ptxas info    : Compile time = 17.236 ms

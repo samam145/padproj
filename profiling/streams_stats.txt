@@ -1,0 +1,31 @@
+Generating SQLite file profiling/streams.sqlite from profiling/streams.nsys-rep
+Processing [profiling/streams.sqlite] with [/opt/nvidia/nsight-compute/2025.3.1/host/target-linux-x64/reports/cuda_gpu_kern_sum.py]... 
+
+ ** CUDA GPU Kernel Summary (cuda_gpu_kern_sum):
+
+ Time (%)  Total Time (ns)  Instances  Avg (ns)   Med (ns)   Min (ns)  Max (ns)  StdDev (ns)                                                 Name                                                
+ --------  ---------------  ---------  ---------  ---------  --------  --------  -----------  ---------------------------------------------------------------------------------------------------
+     63.9       92,481,567        192  481,674.8  512,567.0   310,810   566,677     93,171.6  void <unnamed>::blur_tiled<(int)16, (int)16>(const unsigned char *, unsigned char *, int, int, int)
+     36.1       52,221,840        192  271,988.8  286,683.0   188,477   317,754     44,050.0  void <unnamed>::sobel_tiled<(int)16, (int)16>(const unsigned char *, unsigned char *, int, int)    
+
+Processing [profiling/streams.sqlite] with [/opt/nvidia/nsight-compute/2025.3.1/host/target-linux-x64/reports/cuda_gpu_mem_time_sum.py]... 
+
+ ** CUDA GPU MemOps Summary (by Time) (cuda_gpu_mem_time_sum):
+
+ Time (%)  Total Time (ns)  Count  Avg (ns)   Med (ns)   Min (ns)  Max (ns)  StdDev (ns)           Operation          
+ --------  ---------------  -----  ---------  ---------  --------  --------  -----------  ----------------------------
+     63.8      171,075,410    384  445,508.9  342,186.0   319,322   797,777    152,469.8  [CUDA memcpy Device-to-Host]
+     36.2       97,104,454    193  503,131.9  399,384.0       672   872,176    194,863.1  [CUDA memcpy Host-to-Device]
+
+Processing [profiling/streams.sqlite] with [/opt/nvidia/nsight-compute/2025.3.1/host/target-linux-x64/reports/nvtx_sum.py]... 
+
+ ** NVTX Range Summary (nvtx_sum):
+
+ Time (%)  Total Time (ns)  Instances    Avg (ns)      Med (ns)     Min (ns)    Max (ns)   StdDev (ns)   Style             Range          
+ --------  ---------------  ---------  ------------  ------------  ----------  ----------  -----------  -------  -------------------------
+     59.1      252,051,723          4  63,012,930.8  63,464,091.0  60,125,093  64,998,448  2,056,748.2  PushPop  :Batch_Pageable_1Stream  
+     26.3      112,002,479          4  28,000,619.8  28,951,417.5  24,090,594  30,009,050  2,653,935.9  PushPop  :Batch_Pinned_1Stream    
+     13.1       55,710,458          4  13,927,614.5  14,097,702.0  12,515,758  14,999,296  1,032,867.1  PushPop  :Batch_Pinned_MultiStream
+      0.9        3,973,034          1   3,973,034.0   3,973,034.0   3,973,034   3,973,034          0.0  PushPop  :IO_WritePGM             
+      0.6        2,670,351          1   2,670,351.0   2,670,351.0   2,670,351   2,670,351          0.0  PushPop  :IO_ReadPGM              
+

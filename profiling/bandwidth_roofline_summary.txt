@@ -1,0 +1,32 @@
+=== Step 05 Analytical Bandwidth, Arithmetic Intensity & Bottleneck Summary ===
+Reference Device Peak DRAM Bandwidth: 320.06 GB/s
+
+--- 1. Arithmetic Intensity (FLOPs / Byte) ---
+Assuming 1B grayscale pixel read + 1B pixel write = 2 B/pixel (ideal tiled reuse):
+  Gaussian 3x3:  18 FLOPs/px | Ideal (shared+const):   9.0 FLOPs/B | Uncached naive: 0.39 FLOPs/B
+  Gaussian 5x5:  50 FLOPs/px | Ideal (shared+const):  25.0 FLOPs/B | Uncached naive: 0.40 FLOPs/B
+  Gaussian 7x7:  98 FLOPs/px | Ideal (shared+const):  49.0 FLOPs/B | Uncached naive: 0.40 FLOPs/B
+  Sobel 3x3:    40 FLOPs/px | Ideal (shared):       20.0 FLOPs/B | Uncached naive: 4.00 FLOPs/B
+  (Tesla T4 FP32 ridge point: ~8.1 TFLOP/s / 320 GB/s = ~25.3 FLOPs/B)
+
+--- 2. Effective DRAM Bandwidth & Transfer Share (from results/benchmarks.csv) ---
+Exp                  Size  K Ver           Blur(ms)   BlurBW  Sobel(ms)    SobBW  H2D(ms)  D2H(ms)   Xfer%
+exp1_image_size       512  5 naive           0.0795     6.6G     0.0232    22.6G   0.0927   0.1983   71.5%
+exp1_image_size       512  5 tiled           0.0564     9.3G     0.0275    19.1G   0.0874   0.1961   74.6%
+exp1_image_size      1024  5 naive           0.2939     7.1G     0.0717    29.2G   0.3269   0.6493   72.0%
+exp1_image_size      1024  5 tiled           0.1823    11.5G     0.0902    23.3G   0.2999   0.6542   77.0%
+exp1_image_size      2048  5 naive           1.1385     7.4G     0.2706    31.0G   0.9240   2.0962   68.0%
+exp1_image_size      2048  5 tiled           0.6951    12.1G     0.3568    23.5G   0.9392   2.1262   74.2%
+exp1_image_size      4096  5 naive           4.5225     7.4G     1.0636    31.5G   3.6512   7.9106   67.4%
+exp1_image_size      4096  5 tiled           2.1525    15.6G     1.1519    29.1G   3.6430   7.6572   77.3%
+exp3_filter_size     2048  3 naive           0.3795    22.1G     0.2699    31.1G   0.9725   2.2443   82.9%
+exp3_filter_size     2048  3 tiled           0.4213    19.9G     0.3545    23.7G   0.9403   2.2041   79.9%
+exp3_filter_size     2048  5 naive           1.1398     7.4G     0.2708    31.0G   0.9474   2.2364   69.1%
+exp3_filter_size     2048  5 tiled           0.6947    12.1G     0.3562    23.6G   0.9284   2.2065   74.7%
+exp3_filter_size     2048  7 naive           1.7552     4.8G     0.2707    31.0G   0.9636   2.0632   59.7%
+exp3_filter_size     2048  7 tiled           0.9655     8.7G     0.3575    23.5G   0.9166   2.0498   69.0%
+
+--- 3. Effective PCIe Transfer Bandwidth (Tiled, ksize=5) ---
+  1024x1024: H2D=0.300 ms (3.50 GB/s for 1.05 MB), D2H=0.654 ms (3.21 GB/s for 2.10 MB)
+  2048x2048: H2D=0.939 ms (4.47 GB/s for 4.19 MB), D2H=2.126 ms (3.95 GB/s for 8.39 MB)
+  4096x4096: H2D=3.643 ms (4.61 GB/s for 16.78 MB), D2H=7.657 ms (4.38 GB/s for 33.55 MB)
