@@ -2,9 +2,11 @@
 
 #include "cpu_ref.h"
 #include "cuda_utils.h"
+#include "nvtx_utils.h"
 #include "timing.h"
 
 #include <cstddef>
+#include <iomanip>
 #include <vector>
 
 namespace {
@@ -134,15 +136,18 @@ GpuPipelineTiming run_pipeline_naive_gpu(const unsigned char* h_in,
                     static_cast<unsigned int>((h + block_size - 1) / block_size));
 
     // 1 warm-up run (discarded from timing).
-    CUDA_CHECK(cudaMemcpy(d_in, h_in, img_bytes, cudaMemcpyHostToDevice));
-    CUDA_CHECK(cudaMemcpy(d_kernel, h_kernel.data(), kernel_bytes, cudaMemcpyHostToDevice));
-    blur_naive<<<grid, block>>>(d_in, d_blur, d_kernel, w, h, ksize);
-    CUDA_CHECK_LAST();
-    sobel_naive<<<grid, block>>>(d_blur, d_edges, w, h);
-    CUDA_CHECK_LAST();
-    CUDA_CHECK(cudaMemcpy(h_blur_out, d_blur, img_bytes, cudaMemcpyDeviceToHost));
-    CUDA_CHECK(cudaMemcpy(h_edges_out, d_edges, img_bytes, cudaMemcpyDeviceToHost));
-    CUDA_CHECK(cudaDeviceSynchronize());
+    {
+        NVTX_RANGE("Naive_Warmup");
+        CUDA_CHECK(cudaMemcpy(d_in, h_in, img_bytes, cudaMemcpyHostToDevice));
+        CUDA_CHECK(cudaMemcpy(d_kernel, h_kernel.data(), kernel_bytes, cudaMemcpyHostToDevice));
+        blur_naive<<<grid, block>>>(d_in, d_blur, d_kernel, w, h, ksize);
+        CUDA_CHECK_LAST();
+        sobel_naive<<<grid, block>>>(d_blur, d_edges, w, h);
+        CUDA_CHECK_LAST();
+        CUDA_CHECK(cudaMemcpy(h_blur_out, d_blur, img_bytes, cudaMemcpyDeviceToHost));
+        CUDA_CHECK(cudaMemcpy(h_edges_out, d_edges, img_bytes, cudaMemcpyDeviceToHost));
+        CUDA_CHECK(cudaDeviceSynchronize());
+    }
 
     // Timed runs (no file I/O inside timed regions).
     GpuEventTimer e2e_timer;
@@ -165,27 +170,40 @@ GpuPipelineTiming run_pipeline_naive_gpu(const unsigned char* h_in,
     e2e_samples.reserve(static_cast<std::size_t>(runs));
 
     for (int r = 0; r < runs; ++r) {
+        NVTX_RANGE("Naive_TimedRun");
         e2e_timer.record_start();
 
-        h2d_timer.record_start();
-        CUDA_CHECK(cudaMemcpy(d_in, h_in, img_bytes, cudaMemcpyHostToDevice));
-        CUDA_CHECK(cudaMemcpy(d_kernel, h_kernel.data(), kernel_bytes, cudaMemcpyHostToDevice));
-        h2d_timer.record_stop();
+        {
+            NVTX_RANGE("Naive_H2D");
+            h2d_timer.record_start();
+            CUDA_CHECK(cudaMemcpy(d_in, h_in, img_bytes, cudaMemcpyHostToDevice));
+            CUDA_CHECK(cudaMemcpy(d_kernel, h_kernel.data(), kernel_bytes, cudaMemcpyHostToDevice));
+            h2d_timer.record_stop();
+        }
 
-        blur_timer.record_start();
-        blur_naive<<<grid, block>>>(d_in, d_blur, d_kernel, w, h, ksize);
-        CUDA_CHECK_LAST();
-        blur_timer.record_stop();
+        {
+            NVTX_RANGE("Naive_BlurKernel");
+            blur_timer.record_start();
+            blur_naive<<<grid, block>>>(d_in, d_blur, d_kernel, w, h, ksize);
+            CUDA_CHECK_LAST();
+            blur_timer.record_stop();
+        }
 
-        sobel_timer.record_start();
-        sobel_naive<<<grid, block>>>(d_blur, d_edges, w, h);
-        CUDA_CHECK_LAST();
-        sobel_timer.record_stop();
+        {
+            NVTX_RANGE("Naive_SobelKernel");
+            sobel_timer.record_start();
+            sobel_naive<<<grid, block>>>(d_blur, d_edges, w, h);
+            CUDA_CHECK_LAST();
+            sobel_timer.record_stop();
+        }
 
-        d2h_timer.record_start();
-        CUDA_CHECK(cudaMemcpy(h_blur_out, d_blur, img_bytes, cudaMemcpyDeviceToHost));
-        CUDA_CHECK(cudaMemcpy(h_edges_out, d_edges, img_bytes, cudaMemcpyDeviceToHost));
-        d2h_timer.record_stop();
+        {
+            NVTX_RANGE("Naive_D2H");
+            d2h_timer.record_start();
+            CUDA_CHECK(cudaMemcpy(h_blur_out, d_blur, img_bytes, cudaMemcpyDeviceToHost));
+            CUDA_CHECK(cudaMemcpy(h_edges_out, d_edges, img_bytes, cudaMemcpyDeviceToHost));
+            d2h_timer.record_stop();
+        }
 
         e2e_timer.record_stop();
         CUDA_CHECK(cudaDeviceSynchronize());
@@ -214,4 +232,48 @@ GpuPipelineTiming run_pipeline_naive_gpu(const unsigned char* h_in,
     compute_mean_std(d2h_samples, timing.d2h_ms, unused_std);
     compute_mean_std(e2e_samples, timing.end_to_end_ms, timing.end_to_end_std_ms);
     return timing;
+}
+
+void print_occupancy_report_naive(std::ostream& os) {
+    int device = 0;
+    CUDA_CHECK(cudaGetDevice(&device));
+    cudaDeviceProp prop{};
+    CUDA_CHECK(cudaGetDeviceProperties(&prop, device));
+
+    os << "\n--- Naive Kernels Theoretical Occupancy ---\n";
+    os << std::left << std::setw(18) << "Kernel"
+       << std::setw(8) << "Block"
+       << std::setw(10) << "Smem(B)"
+       << std::setw(12) << "Blocks/SM"
+       << std::setw(12) << "Warps/SM"
+       << "Occupancy(%)\n";
+
+    for (int b : {8, 16, 32}) {
+        const int threads = b * b;
+        int blocks_blur = 0;
+        int blocks_sobel = 0;
+        CUDA_CHECK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&blocks_blur, blur_naive, threads, 0));
+        CUDA_CHECK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&blocks_sobel, sobel_naive, threads, 0));
+
+        const double occ_blur =
+            100.0 * static_cast<double>(blocks_blur * threads) /
+            static_cast<double>(prop.maxThreadsPerMultiProcessor);
+        const double occ_sobel =
+            100.0 * static_cast<double>(blocks_sobel * threads) /
+            static_cast<double>(prop.maxThreadsPerMultiProcessor);
+
+        os << std::left << std::setw(18) << "blur_naive"
+           << std::setw(8) << (std::to_string(b) + "x" + std::to_string(b))
+           << std::setw(10) << 0
+           << std::setw(12) << blocks_blur
+           << std::setw(12) << ((blocks_blur * threads) / prop.warpSize)
+           << std::fixed << std::setprecision(1) << occ_blur << "\n";
+
+        os << std::left << std::setw(18) << "sobel_naive"
+           << std::setw(8) << (std::to_string(b) + "x" + std::to_string(b))
+           << std::setw(10) << 0
+           << std::setw(12) << blocks_sobel
+           << std::setw(12) << ((blocks_sobel * threads) / prop.warpSize)
+           << std::fixed << std::setprecision(1) << occ_sobel << "\n";
+    }
 }

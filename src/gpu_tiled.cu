@@ -2,9 +2,11 @@
 
 #include "cpu_ref.h"
 #include "cuda_utils.h"
+#include "nvtx_utils.h"
 #include "timing.h"
 
 #include <cstddef>
+#include <iomanip>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -365,23 +367,27 @@ GpuPipelineTiming run_pipeline_tiled_impl(const unsigned char* h_in,
 
     if (use_constant_mem) {
         // Upload Gaussian weights to constant memory once per ksize.
+        NVTX_RANGE("Tiled_ConstUpload");
         CUDA_CHECK(cudaMemcpyToSymbol(c_kernel, h_kernel.data(), kernel_bytes));
     } else {
         CUDA_CHECK(cudaMalloc(&d_kernel, kernel_bytes));
     }
 
     // 1 warm-up run (discarded from timing).
-    CUDA_CHECK(cudaMemcpy(d_in, h_in, img_bytes, cudaMemcpyHostToDevice));
-    if (use_constant_mem) {
-        dispatch_blur_tiled(d_in, d_blur, w, h, ksize, block_size);
-    } else {
-        CUDA_CHECK(cudaMemcpy(d_kernel, h_kernel.data(), kernel_bytes, cudaMemcpyHostToDevice));
-        dispatch_blur_tiled_global(d_in, d_blur, d_kernel, w, h, ksize, block_size);
+    {
+        NVTX_RANGE("Tiled_Warmup");
+        CUDA_CHECK(cudaMemcpy(d_in, h_in, img_bytes, cudaMemcpyHostToDevice));
+        if (use_constant_mem) {
+            dispatch_blur_tiled(d_in, d_blur, w, h, ksize, block_size);
+        } else {
+            CUDA_CHECK(cudaMemcpy(d_kernel, h_kernel.data(), kernel_bytes, cudaMemcpyHostToDevice));
+            dispatch_blur_tiled_global(d_in, d_blur, d_kernel, w, h, ksize, block_size);
+        }
+        dispatch_sobel_tiled(d_blur, d_edges, w, h, block_size);
+        CUDA_CHECK(cudaMemcpy(h_blur_out, d_blur, img_bytes, cudaMemcpyDeviceToHost));
+        CUDA_CHECK(cudaMemcpy(h_edges_out, d_edges, img_bytes, cudaMemcpyDeviceToHost));
+        CUDA_CHECK(cudaDeviceSynchronize());
     }
-    dispatch_sobel_tiled(d_blur, d_edges, w, h, block_size);
-    CUDA_CHECK(cudaMemcpy(h_blur_out, d_blur, img_bytes, cudaMemcpyDeviceToHost));
-    CUDA_CHECK(cudaMemcpy(h_edges_out, d_edges, img_bytes, cudaMemcpyDeviceToHost));
-    CUDA_CHECK(cudaDeviceSynchronize());
 
     // Timed runs (no file I/O inside timed regions).
     GpuEventTimer e2e_timer;
@@ -404,31 +410,44 @@ GpuPipelineTiming run_pipeline_tiled_impl(const unsigned char* h_in,
     e2e_samples.reserve(static_cast<std::size_t>(runs));
 
     for (int r = 0; r < runs; ++r) {
+        NVTX_RANGE(use_constant_mem ? "Tiled_TimedRun" : "TiledGlobal_TimedRun");
         e2e_timer.record_start();
 
-        h2d_timer.record_start();
-        CUDA_CHECK(cudaMemcpy(d_in, h_in, img_bytes, cudaMemcpyHostToDevice));
-        if (!use_constant_mem) {
-            CUDA_CHECK(cudaMemcpy(d_kernel, h_kernel.data(), kernel_bytes, cudaMemcpyHostToDevice));
+        {
+            NVTX_RANGE("Tiled_H2D");
+            h2d_timer.record_start();
+            CUDA_CHECK(cudaMemcpy(d_in, h_in, img_bytes, cudaMemcpyHostToDevice));
+            if (!use_constant_mem) {
+                CUDA_CHECK(cudaMemcpy(d_kernel, h_kernel.data(), kernel_bytes, cudaMemcpyHostToDevice));
+            }
+            h2d_timer.record_stop();
         }
-        h2d_timer.record_stop();
 
-        blur_timer.record_start();
-        if (use_constant_mem) {
-            dispatch_blur_tiled(d_in, d_blur, w, h, ksize, block_size);
-        } else {
-            dispatch_blur_tiled_global(d_in, d_blur, d_kernel, w, h, ksize, block_size);
+        {
+            NVTX_RANGE(use_constant_mem ? "Tiled_BlurKernel" : "TiledGlobal_BlurKernel");
+            blur_timer.record_start();
+            if (use_constant_mem) {
+                dispatch_blur_tiled(d_in, d_blur, w, h, ksize, block_size);
+            } else {
+                dispatch_blur_tiled_global(d_in, d_blur, d_kernel, w, h, ksize, block_size);
+            }
+            blur_timer.record_stop();
         }
-        blur_timer.record_stop();
 
-        sobel_timer.record_start();
-        dispatch_sobel_tiled(d_blur, d_edges, w, h, block_size);
-        sobel_timer.record_stop();
+        {
+            NVTX_RANGE("Tiled_SobelKernel");
+            sobel_timer.record_start();
+            dispatch_sobel_tiled(d_blur, d_edges, w, h, block_size);
+            sobel_timer.record_stop();
+        }
 
-        d2h_timer.record_start();
-        CUDA_CHECK(cudaMemcpy(h_blur_out, d_blur, img_bytes, cudaMemcpyDeviceToHost));
-        CUDA_CHECK(cudaMemcpy(h_edges_out, d_edges, img_bytes, cudaMemcpyDeviceToHost));
-        d2h_timer.record_stop();
+        {
+            NVTX_RANGE("Tiled_D2H");
+            d2h_timer.record_start();
+            CUDA_CHECK(cudaMemcpy(h_blur_out, d_blur, img_bytes, cudaMemcpyDeviceToHost));
+            CUDA_CHECK(cudaMemcpy(h_edges_out, d_edges, img_bytes, cudaMemcpyDeviceToHost));
+            d2h_timer.record_stop();
+        }
 
         e2e_timer.record_stop();
         CUDA_CHECK(cudaDeviceSynchronize());
@@ -483,4 +502,72 @@ GpuPipelineTiming run_pipeline_tiled_global_gpu(const unsigned char* h_in,
                                                 int block_size,
                                                 int runs) {
     return run_pipeline_tiled_impl(h_in, h_blur_out, h_edges_out, w, h, ksize, block_size, runs, false);
+}
+
+namespace {
+
+template <int BX, int BY>
+void report_tiled_occ_for_block(std::ostream& os, const cudaDeviceProp& prop) {
+    const int threads = BX * BY;
+    const std::string bstr = std::to_string(BX) + "x" + std::to_string(BY);
+
+    for (int ksize : {3, 5, 7}) {
+        const int radius = ksize / 2;
+        const std::size_t smem =
+            static_cast<std::size_t>(BX + 2 * radius) *
+            static_cast<std::size_t>(BY + 2 * radius) *
+            sizeof(unsigned char);
+        int blocks = 0;
+        CUDA_CHECK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(
+            &blocks, blur_tiled<BX, BY>, threads, smem));
+        const double occ =
+            100.0 * static_cast<double>(blocks * threads) /
+            static_cast<double>(prop.maxThreadsPerMultiProcessor);
+
+        os << std::left << std::setw(22) << ("blur_tiled(k=" + std::to_string(ksize) + ")")
+           << std::setw(8) << bstr
+           << std::setw(10) << smem
+           << std::setw(12) << blocks
+           << std::setw(12) << ((blocks * threads) / prop.warpSize)
+           << std::fixed << std::setprecision(1) << occ << "\n";
+    }
+
+    const std::size_t sobel_smem =
+        static_cast<std::size_t>(BX + 2) *
+        static_cast<std::size_t>(BY + 2) *
+        sizeof(unsigned char);
+    int sobel_blocks = 0;
+    CUDA_CHECK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(
+        &sobel_blocks, sobel_tiled<BX, BY>, threads, sobel_smem));
+    const double sobel_occ =
+        100.0 * static_cast<double>(sobel_blocks * threads) /
+        static_cast<double>(prop.maxThreadsPerMultiProcessor);
+
+    os << std::left << std::setw(22) << "sobel_tiled"
+       << std::setw(8) << bstr
+       << std::setw(10) << sobel_smem
+       << std::setw(12) << sobel_blocks
+       << std::setw(12) << ((sobel_blocks * threads) / prop.warpSize)
+       << std::fixed << std::setprecision(1) << sobel_occ << "\n";
+}
+
+} // namespace
+
+void print_occupancy_report_tiled(std::ostream& os) {
+    int device = 0;
+    CUDA_CHECK(cudaGetDevice(&device));
+    cudaDeviceProp prop{};
+    CUDA_CHECK(cudaGetDeviceProperties(&prop, device));
+
+    os << "\n--- Tiled Kernels Theoretical Occupancy ---\n";
+    os << std::left << std::setw(22) << "Kernel"
+       << std::setw(8) << "Block"
+       << std::setw(10) << "Smem(B)"
+       << std::setw(12) << "Blocks/SM"
+       << std::setw(12) << "Warps/SM"
+       << "Occupancy(%)\n";
+
+    report_tiled_occ_for_block<8, 8>(os, prop);
+    report_tiled_occ_for_block<16, 16>(os, prop);
+    report_tiled_occ_for_block<32, 32>(os, prop);
 }

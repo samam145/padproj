@@ -5,14 +5,20 @@ NVCCFLAGS = -O2 -std=c++17 -arch=$(ARCH) --fmad=false -DCUDA_ARCH_NAME=$(ARCH) -
 TARGET = pipeline
 SRCS = src/main.cu src/cpu_ref.cpp src/gpu_naive.cu src/gpu_tiled.cu
 CPU_SRCS = src/main.cu src/cpu_ref.cpp
-HDRS = src/io_pgm.h src/cpu_ref.h src/gpu_naive.h src/gpu_tiled.h src/cuda_utils.h src/timing.h src/verify.h
+HDRS = src/io_pgm.h src/cpu_ref.h src/gpu_naive.h src/gpu_tiled.h src/cuda_utils.h src/nvtx_utils.h src/timing.h src/verify.h
 
-.PHONY: all clean bench cpu-msvc
+.PHONY: all clean bench ptxas profile cpu-msvc
 
 all: $(TARGET)
 
 $(TARGET): $(SRCS) $(HDRS)
-	$(NVCC) $(NVCCFLAGS) $(SRCS) -o $(TARGET)
+	$(NVCC) $(NVCCFLAGS) $(SRCS) -o $(TARGET) -ldl
+
+ptxas: $(SRCS) $(HDRS)
+	$(NVCC) $(NVCCFLAGS) --ptxas-options=-v $(SRCS) -o $(TARGET) -ldl
+
+profile: $(TARGET)
+	bash tools/profile_colab.sh
 
 # Windows CPU-only fallback build using MSVC (run from x64 Native Tools / vcvars64):
 #   nmake /NOLOGO cpu-msvc

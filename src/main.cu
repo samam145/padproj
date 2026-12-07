@@ -1,6 +1,7 @@
 #include "cpu_ref.h"
 #include "cuda_utils.h"
 #include "io_pgm.h"
+#include "nvtx_utils.h"
 #include "timing.h"
 #include "verify.h"
 
@@ -35,13 +36,13 @@ namespace {
 void print_usage(const char* prog) {
     std::cout
         << "Usage: " << prog
-        << " --in <input.pgm> [--ksize 3|5|7] [--mode cpu|naive|tiled|tiled_global|bench] "
+        << " --in <input.pgm> [--ksize 3|5|7] [--mode cpu|naive|tiled|tiled_global|bench|profile] "
            "[--block 8|16|32] [--out-prefix <prefix>] [--runs <N>] "
            "[--verify] [--debug]\n"
         << "Options:\n"
-        << "  --in <path>          Input 8-bit binary PGM (P5) file (required unless --mode bench)\n"
+        << "  --in <path>          Input 8-bit binary PGM (P5) file (required unless bench/profile)\n"
         << "  --ksize <3|5|7>      Gaussian kernel size (default: 5)\n"
-        << "  --mode <mode>        cpu | naive | tiled | tiled_global | bench (default: cpu)\n"
+        << "  --mode <mode>        cpu | naive | tiled | tiled_global | bench | profile (default: cpu)\n"
         << "  --block <8|16|32>    CUDA thread block dimension (BxB, default: 16)\n"
         << "  --out-prefix <path>  Output prefix for *_blur.pgm and *_edges.pgm "
            "(default: images/out/out)\n"
@@ -129,13 +130,22 @@ CpuBenchResult run_cpu_timed(const ImagePGM& img, int ksize, int runs) {
     total_samples.reserve(static_cast<std::size_t>(runs));
 
     for (int r = 0; r < runs; ++r) {
-        timer.start();
-        gaussian_blur_cpu(img.data.data(), res.blurred.data(), img.width, img.height, ksize);
-        const double b_ms = timer.stop_ms();
+        NVTX_RANGE("CPU_TimedRun");
+        double b_ms = 0.0;
+        {
+            NVTX_RANGE("CPU_GaussianBlur");
+            timer.start();
+            gaussian_blur_cpu(img.data.data(), res.blurred.data(), img.width, img.height, ksize);
+            b_ms = timer.stop_ms();
+        }
 
-        timer.start();
-        sobel_cpu(res.blurred.data(), res.edges.data(), img.width, img.height);
-        const double s_ms = timer.stop_ms();
+        double s_ms = 0.0;
+        {
+            NVTX_RANGE("CPU_Sobel");
+            timer.start();
+            sobel_cpu(res.blurred.data(), res.edges.data(), img.width, img.height);
+            s_ms = timer.stop_ms();
+        }
 
         blur_samples.push_back(b_ms);
         sobel_samples.push_back(s_ms);
@@ -440,6 +450,52 @@ int run_benchmark_suite(int runs) {
     return all_verified ? 0 : 1;
 }
 
+int run_profile_occupancy() {
+    std::filesystem::create_directories("profiling/screenshots");
+
+    int device = 0;
+    CUDA_CHECK(cudaGetDevice(&device));
+    cudaDeviceProp prop{};
+    CUDA_CHECK(cudaGetDeviceProperties(&prop, device));
+
+    int mem_clk_khz = 0;
+    int bus_width_bits = 0;
+    CUDA_CHECK(cudaDeviceGetAttribute(&mem_clk_khz, cudaDevAttrMemoryClockRate, device));
+    CUDA_CHECK(cudaDeviceGetAttribute(&bus_width_bits, cudaDevAttrGlobalMemoryBusWidth, device));
+
+    // Peak theoretical DRAM bandwidth (DDR = 2x memory clock rate * bus width in bytes).
+    const double peak_bw_gbps =
+        2.0 * static_cast<double>(mem_clk_khz) * 1000.0 *
+        (static_cast<double>(bus_width_bits) / 8.0) / 1.0e9;
+
+    const std::string out_path = "profiling/occupancy_report.txt";
+    std::ofstream fout(out_path);
+    if (!fout) {
+        throw std::runtime_error("Failed to open " + out_path + " for writing.");
+    }
+
+    auto write_all = [&](std::ostream& os) {
+        os << "=== CUDA Device & Theoretical Occupancy Report ===\n"
+           << "GPU Model:                 " << prop.name << "\n"
+           << "Compute Capability:        " << prop.major << "." << prop.minor << "\n"
+           << "SM Count:                  " << prop.multiProcessorCount << "\n"
+           << "Max Threads / SM:          " << prop.maxThreadsPerMultiProcessor << "\n"
+           << "Max Shared Mem / SM (B):   " << prop.sharedMemPerMultiprocessor << "\n"
+           << "Max Shared Mem / Block (B):" << prop.sharedMemPerBlock << "\n"
+           << "Memory Clock (kHz):        " << mem_clk_khz << "\n"
+           << "Memory Bus Width (bits):   " << bus_width_bits << "\n"
+           << std::fixed << std::setprecision(2)
+           << "Peak DRAM Bandwidth (GB/s):" << peak_bw_gbps << "\n";
+        print_occupancy_report_naive(os);
+        print_occupancy_report_tiled(os);
+    };
+
+    write_all(std::cout);
+    write_all(fout);
+    std::cout << "\nSaved occupancy report to " << out_path << "\n";
+    return 0;
+}
+
 #endif // CPU_ONLY
 
 } // namespace
@@ -498,9 +554,9 @@ int main(int argc, char** argv) {
     }
 
     if (mode != "cpu" && mode != "naive" && mode != "tiled" &&
-        mode != "tiled_global" && mode != "bench") {
+        mode != "tiled_global" && mode != "bench" && mode != "profile") {
         std::cerr << "Error: mode '" << mode
-                  << "' is not supported (use cpu, naive, tiled, tiled_global, or bench).\n";
+                  << "' is not supported (use cpu, naive, tiled, tiled_global, bench, or profile).\n";
         return 1;
     }
 
@@ -518,6 +574,20 @@ int main(int argc, char** argv) {
 #endif
     }
 
+    if (mode == "profile") {
+#ifdef CPU_ONLY
+        std::cerr << "Error: --mode profile requires a CUDA build (`make`).\n";
+        return 1;
+#else
+        try {
+            return run_profile_occupancy();
+        } catch (const std::exception& ex) {
+            std::cerr << "Profile error: " << ex.what() << "\n";
+            return 1;
+        }
+#endif
+    }
+
     if (in_path.empty()) {
         std::cerr << "Error: --in <input.pgm> is required.\n";
         print_usage(argv[0]);
@@ -527,7 +597,11 @@ int main(int argc, char** argv) {
     int exit_code = 0;
 
     try {
-        const ImagePGM img = read_pgm(in_path);
+        ImagePGM img;
+        {
+            NVTX_RANGE("IO_ReadPGM");
+            img = read_pgm(in_path);
+        }
         const std::size_t n =
             static_cast<std::size_t>(img.width) * static_cast<std::size_t>(img.height);
         std::vector<unsigned char> blurred(n, 0);
@@ -584,6 +658,7 @@ int main(int argc, char** argv) {
                       << " ms; h2d=" << timing.h2d_ms << " ms, d2h=" << timing.d2h_ms << " ms)\n";
 
             if (verify) {
+                NVTX_RANGE("Verify_CPU_Ref");
                 std::vector<unsigned char> cpu_blur(n, 0);
                 std::vector<unsigned char> cpu_edges(n, 0);
                 gaussian_blur_cpu(img.data.data(), cpu_blur.data(), img.width, img.height, ksize);
@@ -603,8 +678,11 @@ int main(int argc, char** argv) {
 
         const std::string blur_path = out_prefix + "_blur.pgm";
         const std::string edges_path = out_prefix + "_edges.pgm";
-        write_pgm(blur_path, img.width, img.height, blurred);
-        write_pgm(edges_path, img.width, img.height, edges);
+        {
+            NVTX_RANGE("IO_WritePGM");
+            write_pgm(blur_path, img.width, img.height, blurred);
+            write_pgm(edges_path, img.width, img.height, edges);
+        }
         std::cout << "Output: " << blur_path << ", " << edges_path << "\n";
 
         if (debug) {
