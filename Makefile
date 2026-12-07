@@ -1,6 +1,6 @@
 NVCC = nvcc
 ARCH = sm_75
-NVCCFLAGS = -O2 -std=c++17 -arch=$(ARCH) -Xcompiler -Wall,-Wextra
+NVCCFLAGS = -O2 -std=c++17 -arch=$(ARCH) --fmad=false -Xcompiler -Wall,-Wextra
 
 TARGET = pipeline
 SRCS = src/main.cu src/cpu_ref.cpp src/gpu_naive.cu
