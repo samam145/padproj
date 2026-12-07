@@ -6,6 +6,7 @@
 
 #ifndef CPU_ONLY
 #include "gpu_naive.h"
+#include "gpu_tiled.h"
 #endif
 
 #include <cstdio>
@@ -22,13 +23,13 @@ namespace {
 void print_usage(const char* prog) {
     std::cout
         << "Usage: " << prog
-        << " --in <input.pgm> [--ksize 3|5|7] [--mode cpu|naive] "
+        << " --in <input.pgm> [--ksize 3|5|7] [--mode cpu|naive|tiled] "
            "[--block 8|16|32] [--out-prefix <prefix>] [--runs <N>] "
            "[--verify] [--debug]\n"
         << "Options:\n"
         << "  --in <path>          Input 8-bit binary PGM (P5) file (required)\n"
         << "  --ksize <3|5|7>      Gaussian kernel size (default: 5)\n"
-        << "  --mode <cpu|naive>   Execution mode (default: cpu)\n"
+        << "  --mode <cpu|naive|tiled> Execution mode (default: cpu)\n"
         << "  --block <8|16|32>    CUDA thread block dimension (BxB, default: 16)\n"
         << "  --out-prefix <path>  Output prefix for *_blur.pgm and *_edges.pgm "
            "(default: images/out/out)\n"
@@ -148,9 +149,9 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    if (mode != "cpu" && mode != "naive") {
+    if (mode != "cpu" && mode != "naive" && mode != "tiled") {
         std::cerr << "Error: mode '" << mode
-                  << "' is not implemented yet (supported: cpu, naive).\n";
+                  << "' is not implemented (supported: cpu, naive, tiled).\n";
         return 1;
     }
 
@@ -197,15 +198,20 @@ int main(int argc, char** argv) {
             if (verify) {
                 std::cout << "Verify: CPU mode is the reference implementation.\n";
             }
-        } else if (mode == "naive") {
+        } else if (mode == "naive" || mode == "tiled") {
 #ifdef CPU_ONLY
             std::cerr << "Error: binary was compiled with CPU_ONLY; rebuild with nvcc "
-                         "(`make`) to run --mode naive.\n";
+                         "(`make`) to run --mode " << mode << ".\n";
             return 1;
 #else
-            const GpuPipelineTiming timing = run_pipeline_naive_gpu(
-                img.data.data(), blurred.data(), edges.data(),
-                img.width, img.height, ksize, block_size, runs);
+            const GpuPipelineTiming timing =
+                (mode == "naive")
+                    ? run_pipeline_naive_gpu(
+                          img.data.data(), blurred.data(), edges.data(),
+                          img.width, img.height, ksize, block_size, runs)
+                    : run_pipeline_tiled_gpu(
+                          img.data.data(), blurred.data(), edges.data(),
+                          img.width, img.height, ksize, block_size, runs);
 
             std::cout << "Input:  " << in_path << " (" << img.width << "x" << img.height << ")\n"
                       << "Mode:   " << mode << " | ksize=" << ksize

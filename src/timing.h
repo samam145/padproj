@@ -5,6 +5,13 @@
 
 #include <chrono>
 
+struct GpuPipelineTiming {
+    double blur_kernel_ms = 0.0;
+    double sobel_kernel_ms = 0.0;
+    double total_kernel_ms = 0.0;
+    double end_to_end_ms = 0.0; // H2D + blur kernel + sobel kernel + D2H
+};
+
 class CpuTimer {
 public:
     void start() {
