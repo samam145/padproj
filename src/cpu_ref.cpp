@@ -15,7 +15,7 @@ inline int clamp_coord(int v, int lo, int hi) {
 
 // Round float accumulator and clamp to [0, 255] before casting to unsigned char.
 inline unsigned char float_to_u8(float v) {
-    float r = std::roundf(v);
+    float r = std::round(v);
     if (r < 0.0f) r = 0.0f;
     if (r > 255.0f) r = 255.0f;
     return static_cast<unsigned char>(r);
@@ -46,7 +46,7 @@ std::vector<float> build_gaussian_kernel(int ksize) {
     for (int dy = -radius; dy <= radius; ++dy) {
         for (int dx = -radius; dx <= radius; ++dx) {
             const float dist_sq = static_cast<float>(dx * dx + dy * dy);
-            const float weight = std::expf(-dist_sq / two_sigma_sq);
+            const float weight = std::exp(-dist_sq / two_sigma_sq);
             kernel[static_cast<std::size_t>((dy + radius) * ksize + (dx + radius))] = weight;
             sum += weight;
         }
@@ -112,7 +112,7 @@ void sobel_cpu(const unsigned char* in,
                     gy += pixel * kGy[dy + 1][dx + 1];
                 }
             }
-            const float mag = std::sqrtf(gx * gx + gy * gy);
+            const float mag = std::sqrt(gx * gx + gy * gy);
             out[y * w + x] = float_to_u8(mag);
         }
     }
